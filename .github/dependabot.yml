@@ -10,5 +10,5 @@ updates:
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: npm
-    directory: /site
+    directory: /docs
     schedule: { interval: weekly }
