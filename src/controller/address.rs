@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use kube::runtime::controller::Action;
 use kube::runtime::finalizer::{Event, finalizer};
-use kube::{Api, ResourceExt};
+use kube::{Api, Resource, ResourceExt};
 use serde_json::{Value, json};
 
 use super::{Ctx, FINALIZER, Tenancy, next, owner, snake};
@@ -53,6 +53,32 @@ async fn declare(o: &KalahariAddress, ctx: &Ctx) -> Result<Outcome, Error> {
     let ns = o.namespace().unwrap_or_default();
     let b = broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await?;
     allowed(o, ctx, &b.namespace).await?;
+    // An older resource claiming the address, unless both share it: it
+    // keeps it (even after the broker lost both declarations).
+    let all: Api<KalahariAddress> = Api::all(ctx.client.clone());
+    for other in all.list(&Default::default()).await?.items {
+        let other_ns = other.namespace().unwrap_or_default();
+        if other.uid() != o.uid()
+            && other.meta().deletion_timestamp.is_none()
+            && !super::failed(
+                other
+                    .status
+                    .as_ref()
+                    .map(|s| s.common.conditions.as_slice())
+                    .unwrap_or_default(),
+            )
+            && other.address() == o.address()
+            && super::same_broker(&other.spec.broker_ref, &other_ns, &o.spec.broker_ref, &ns)
+            && !(other.spec.shared && o.spec.shared)
+            && super::older(&other, o)
+        {
+            return Ok(Outcome::Conflict(format!(
+                "address {} is declared by KalahariAddress {other_ns}/{} (both must say shared to declare it together)",
+                o.address(),
+                other.name_any()
+            )));
+        }
+    }
     let v = b.admin.put("addresses", &o.address(), &body(o)).await?;
     if v.get("status").and_then(|s| s.as_str()) == Some("conflict") {
         return Ok(Outcome::Conflict(

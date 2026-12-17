@@ -2,6 +2,11 @@
 name = "kalahari-operator"
 version = "0.1.0"
 edition = "2024"
+description = "Kubernetes operator for Kalahari: addresses, users and permissions declared next to each service"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/softwarity/kalahari-operator"
+homepage = "https://softwarity.github.io/kalahari-operator/"
+publish = false
 
 [features]
 default = ["cluster"]

@@ -3,7 +3,6 @@
 //! tenancy policy that changed; and the declarations whose resource is
 //! gone (its finalizer removed by hand) removed from the broker.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +35,6 @@ fn tell(triggers: &mut [Sender<()>]) {
 }
 
 pub async fn run(ctx: Arc<Ctx>, mut triggers: Vec<Sender<()>>) {
-    let mut seen: HashMap<(String, String), String> = HashMap::new();
     let mut policies = String::new();
     let mut round = 0u32;
     loop {
@@ -78,14 +76,25 @@ pub async fn run(ctx: Arc<Ctx>, mut triggers: Vec<Sender<()>>) {
             let Ok(instance) = b.admin.instance().await else {
                 continue;
             };
-            let key = (ns.clone(), c.name_any());
+            // The instance last acknowledged is kept in the broker's status:
+            // a change while the operator was away is seen too.
             let now = instance.to_string();
-            match seen.insert(key, now.clone()) {
-                Some(before) if before != now => {
+            let before = c.status.as_ref().and_then(|s| s.instance.clone());
+            if before.as_deref() != Some(now.as_str()) {
+                if let Some(before) = &before {
                     tracing::warn!(broker = %format!("{ns}/{}", c.name_any()), before, now, "broker instance changed: declaring everything again");
                     tell(&mut triggers);
                 }
-                _ => {}
+                let api: Api<KalahariBroker> = Api::namespaced(ctx.client.clone(), &ns);
+                if let Err(e) = crate::status::patch(
+                    &api,
+                    &c.name_any(),
+                    serde_json::json!({ "instance": now }),
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "broker instance not recorded");
+                }
             }
             if round.is_multiple_of(GC_ROUNDS) {
                 orphans(&ctx, &b.admin).await;

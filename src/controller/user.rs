@@ -140,6 +140,29 @@ async fn declare(o: &KalahariUser, ctx: &Ctx) -> Result<Outcome, Error> {
     let scope = t.scope(&o.spec.broker_ref, &b.namespace);
     let username = o.username();
     scope.user(&username).map_err(Error::Policy)?;
+    // An older resource with the same user name keeps it.
+    let all: Api<KalahariUser> = Api::all(ctx.client.clone());
+    for other in all.list(&Default::default()).await?.items {
+        let other_ns = other.namespace().unwrap_or_default();
+        if other.uid() != o.uid()
+            && other.meta().deletion_timestamp.is_none()
+            && !super::failed(
+                other
+                    .status
+                    .as_ref()
+                    .map(|s| s.common.conditions.as_slice())
+                    .unwrap_or_default(),
+            )
+            && other.username() == username
+            && super::same_broker(&other.spec.broker_ref, &other_ns, &o.spec.broker_ref, &ns)
+            && super::older(&other, o)
+        {
+            return Ok(Outcome::Conflict(format!(
+                "user {username} is declared by KalahariUser {other_ns}/{}",
+                other.name_any()
+            )));
+        }
+    }
     if let Some(s) = &o.spec.certificate_subject {
         scope.subject(s).map_err(Error::Policy)?;
     }

@@ -57,6 +57,10 @@ async fn main() -> anyhow::Result<()> {
             if !flag("--core") {
                 all.push(<cluster::KalahariCluster as kube::CustomResourceExt>::crd());
             }
+            if flag("--json") {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
             for c in all {
                 println!("---");
                 print!("{}", serde_norway::to_string(&c)?);
@@ -69,7 +73,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("run") | None => {}
         Some(other) => anyhow::bail!(
-            "unknown command {other}: kalahari-operator [run [--without-cluster] | crds [--core | --cluster] | --version]"
+            "unknown command {other}: kalahari-operator [run [--without-cluster] | crds [--core | --cluster] [--json] | --version]"
         ),
     }
     // KalahariCluster's controller, unless turned off (its CRD and rights

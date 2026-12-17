@@ -24,10 +24,11 @@ cond() { # kind/name namespace condition reason-or-empty
   fi
   echo "ok: $1 ($2) $3${4:+ $4}"
 }
-declared() { # what the broker holds, through its admin API
+admin() { # GET a path of the broker's admin API
   kubectl -n messaging exec kalahari-0 -- sh -c \
-    'wget -qO- --header "Authorization: Basic $(printf %s operator:e2e-admin-password | base64)" http://localhost:8161/api/v1/declared'
+    'wget -qO- --header "Authorization: Basic $(printf %s operator:e2e-admin-password | base64)" http://127.0.0.1:8161'"$1"
 }
+declared() { admin /api/v1/declared; }
 client() { # a service's pod: subscribes, publishes, receives with the generated user
   sed "s/JOB_NAME/$1/" e2e/client-job.yaml | kubectl apply -f - >/dev/null
   kubectl -n shop wait job/"$1" --for=condition=Complete --timeout=$T >/dev/null \
@@ -39,7 +40,7 @@ step "install: the chart (CRDs, RBAC, operator)"
 repo=${OPERATOR_IMAGE%:*}; tag=${OPERATOR_IMAGE##*:}
 helm upgrade --install kalahari-operator charts/kalahari-operator-chart -n kalahari-system --create-namespace \
   --set image.repository="$repo" --set image.tag="$tag" --set image.pullPolicy=IfNotPresent \
-  --set resyncSeconds=30 --wait --timeout 3m
+  --set resyncSeconds=3600 --wait --timeout 3m
 
 step "a broker, and its KalahariBroker"
 sed "s#KALAHARI_IMAGE#$KALAHARI_IMAGE#" e2e/broker.yaml | kubectl apply -f -
@@ -94,7 +95,9 @@ cond kalahariaddress/outside shop Error PolicyRefused
 declared | grep -q billing.invoices && fail "a refused address reached the broker"
 
 step "broker restart, its data lost: everything declared again"
-before=$(kubectl -n messaging get kalaharibroker kalahari -o jsonpath='{.status.instance}')
+# The periodic resync is an hour away: only the instance's change brings
+# the objects back.
+before=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 kubectl -n messaging delete pod kalahari-0 --wait
 kubectl -n messaging rollout status statefulset/kalahari --timeout=$T
 for i in $(seq 1 60); do
@@ -103,7 +106,8 @@ for i in $(seq 1 60); do
 done
 declared | grep -q '"name":"shop-app"' || fail "shop-app not declared again after the broker's loss"
 declared | grep -q '"name":"shop.orders"' || fail "shop.orders not declared again"
-after=$(kubectl -n messaging get kalaharibroker kalahari -o jsonpath='{.status.instance}')
+after=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
+[ "$before" != "$after" ] || fail "the broker's instance did not change"
 echo "ok: instance $before -> $after, declared again"
 client send-receive-2
 

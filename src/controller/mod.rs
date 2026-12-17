@@ -102,6 +102,32 @@ impl Tenancy {
     }
 }
 
+/// Whether `a` came before `b`: the older resource keeps what both claim
+/// (by creation time, then by uid), so that declaring everything again
+/// after a broker's loss gives it to the same one.
+pub fn older<K: Resource>(a: &K, b: &K) -> bool {
+    let key = |k: &K| {
+        (
+            k.meta().creation_timestamp.clone(),
+            k.meta().uid.clone().unwrap_or_default(),
+        )
+    };
+    key(a) < key(b)
+}
+
+/// Whether a resource's `Error` condition is set (refused by a policy,
+/// invalid): it holds nothing on its broker.
+pub fn failed(conditions: &[k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition]) -> bool {
+    conditions
+        .iter()
+        .any(|c| c.type_ == "Error" && c.status == "True")
+}
+
+/// Same broker, as two resources of any namespaces refer to it.
+pub fn same_broker(a: &BrokerRef, a_ns: &str, b: &BrokerRef, b_ns: &str) -> bool {
+    a.name == b.name && a.namespace_or(a_ns) == b.namespace_or(b_ns)
+}
+
 /// Requeues a resource whose reconciliation failed outright (its status
 /// could not even be written).
 pub fn retry<K>(_: Arc<K>, e: &Error, _: Arc<Ctx>) -> Action {
