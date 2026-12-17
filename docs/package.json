@@ -27,6 +27,6 @@
     "@angular/cli": "^22.3.2",
     "@angular/compiler-cli": "^22.3.4",
     "@types/prismjs": "^1.26.6",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   }
 }
