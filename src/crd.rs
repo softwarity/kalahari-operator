@@ -5,21 +5,19 @@
 //! Validation is in the schema (OpenAPI and CEL `x-kubernetes-validations`):
 //! the API server refuses an invalid resource, no webhook is involved.
 
-use k8s_openapi::api::core::v1::{Affinity, ResourceRequirements, Toleration};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, LabelSelector};
 use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
-pub const GROUP: &str = "kalahari.softwarity.io";
-
-/// The broker a resource is declared in: a `KalahariCluster`, by name, in
+/// The broker a resource is declared in: a `KalahariBroker`, by name, in
 /// this namespace unless another is given.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, KubeSchema)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, KubeSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct BrokerRef {
-    /// Name of the `KalahariCluster`.
+    /// Name of the `KalahariBroker`.
     #[x_kube(validation = kube::core::Rule::new("self.size() > 0").message("brokerRef.name is required"))]
     pub name: String,
     /// Its namespace; the resource's own when absent.
@@ -372,7 +370,10 @@ impl KalahariUser {
     /// The Secret holding its credentials.
     pub fn secret_name(&self) -> String {
         self.spec.secret_name.clone().unwrap_or_else(|| {
-            format!("{}-kalahari", self.metadata.name.as_deref().unwrap_or_default())
+            format!(
+                "{}-kalahari",
+                self.metadata.name.as_deref().unwrap_or_default()
+            )
         })
     }
 }
@@ -386,7 +387,9 @@ pub fn user_role(username: &str) -> String {
 // KalahariPermission
 
 /// What a grant allows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum Permission {
     Send,
@@ -511,7 +514,7 @@ pub struct KalahariTenancyPolicySpec {
 }
 
 // ---------------------------------------------------------------------------
-// KalahariCluster
+// KalahariBroker
 
 /// A key of a Secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -521,16 +524,31 @@ pub struct SecretKeyRef {
     pub key: String,
 }
 
-/// A broker this operator does not deploy.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, KubeSchema)]
+/// A Kalahari broker the operator declares objects in: where its admin API
+/// is and how to sign in. `brokerRef` of the other resources names one.
+#[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, KubeSchema)]
+#[kube(
+    group = "kalahari.softwarity.io",
+    version = "v1alpha1",
+    kind = "KalahariBroker",
+    namespaced,
+    status = "KalahariBrokerStatus",
+    shortname = "kbroker",
+    category = "kalahari",
+    printcolumn = r#"{"name":"Admin","type":"string","jsonPath":".spec.adminUrl"}"#,
+    printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
+    printcolumn = r#"{"name":"Instance","type":"string","jsonPath":".status.instance"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
 #[serde(rename_all = "camelCase")]
-pub struct ExternalBroker {
+pub struct KalahariBrokerSpec {
     /// Its admin API: `https://host:8161` (or `http://` on a trusted
     /// network).
     #[x_kube(validation = kube::core::Rule::new("self.startsWith('https://') || self.startsWith('http://')").message("an http(s) URL"))]
     pub admin_url: String,
     /// A Secret of this namespace with `username` and `password` (Basic),
-    /// or `token` (an `[admin] tokens` bearer token).
+    /// or `token` (an `[admin] tokens` bearer token). The user needs
+    /// `manage` on `#`.
     pub credentials_secret: String,
     /// The CA certificate (PEM) the admin API's certificate is checked
     /// against; the system's roots when absent.
@@ -545,152 +563,23 @@ pub struct ExternalBroker {
     pub mqtt_port: Option<u16>,
 }
 
-/// Persistent storage of each node.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Storage {
-    /// Size of each node's volume (default `1Gi`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage_class_name: Option<String>,
-    /// No volume: an `emptyDir` (everything is lost with the pod; tests).
-    #[serde(default)]
-    pub ephemeral: bool,
-}
-
-/// A cert-manager issuer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct IssuerRef {
-    pub name: String,
-    /// `Issuer` (default) or `ClusterIssuer`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-}
-
-/// The certificate of the nodes: between them (mutual TLS), and of the
-/// admin API and the listeners.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ClusterTls {
-    /// Issued by cert-manager (a `Certificate`); generated by the operator
-    /// (its own CA) when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issuer_ref: Option<IssuerRef>,
-}
-
-/// The broker's Service.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceSpec {
-    /// ClusterIP (default), NodePort or LoadBalancer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub r#type: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub annotations: BTreeMap<String, String>,
-}
-
-/// A Kalahari broker: one node, or a Raft cluster of three or more,
-/// deployed by the operator; or an `external` one it only talks to.
-#[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, KubeSchema)]
-#[kube(
-    group = "kalahari.softwarity.io",
-    version = "v1alpha1",
-    kind = "KalahariCluster",
-    namespaced,
-    status = "KalahariClusterStatus",
-    shortname = "kcluster",
-    category = "kalahari",
-    scale = r#"{"specReplicasPath":".spec.replicas","statusReplicasPath":".status.members"}"#,
-    printcolumn = r#"{"name":"Replicas","type":"integer","jsonPath":".spec.replicas"}"#,
-    printcolumn = r#"{"name":"Members","type":"integer","jsonPath":".status.members"}"#,
-    printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
-    printcolumn = r#"{"name":"Phase","type":"string","jsonPath":".status.phase"}"#,
-    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
-)]
-#[serde(rename_all = "camelCase")]
-#[x_kube(validation = kube::core::Rule::new("!has(self.external) || (!has(self.replicas) && !has(self.image) && !has(self.storage) && !has(self.config))").message("external: a broker the operator does not deploy, without replicas, image, storage or config"))]
-#[x_kube(validation = kube::core::Rule::new("!has(self.replicas) || self.replicas == 1 || self.replicas >= 3").message("replicas: 1 (one node) or 3 and more (a Raft cluster)"))]
-#[x_kube(validation = kube::core::Rule::new("(has(self.replicas) && self.replicas >= 3) == (has(oldSelf.replicas) && oldSelf.replicas >= 3)").message("a single node does not become a cluster, nor the reverse"))]
-#[x_kube(validation = kube::core::Rule::new("has(self.external) == has(oldSelf.external)").message("external is set at creation"))]
-#[x_kube(validation = kube::core::Rule::new("!has(oldSelf.partitions) || (has(self.partitions) && self.partitions == oldSelf.partitions)").message("partitions is fixed when the cluster is created"))]
-#[x_kube(validation = kube::core::Rule::new("!has(oldSelf.storage) || (has(self.storage) && self.storage == oldSelf.storage)").message("storage is fixed at creation"))]
-pub struct KalahariClusterSpec {
-    /// A broker deployed elsewhere: the operator only declares objects in
-    /// it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external: Option<ExternalBroker>,
-    /// Nodes: 1, or 3 and more (default 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 15))]
-    pub replicas: Option<i32>,
-    /// The broker's image (default: the operator's matching release).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_pull_policy: Option<String>,
-    /// Partitions of a cluster (default: two per node at creation).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 1024))]
-    pub partitions: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage: Option<Storage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resources: Option<ResourceRequirements>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls: Option<ClusterTls>,
-    /// TOML added to the generated `kalahari.toml` (listeners, address
-    /// settings, `[[security]]`…). Keys the operator sets (`[broker]
-    /// data_dir`, `[cluster]`, `[admin]`) are not to be repeated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service: Option<ServiceSpec>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub node_selector: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tolerations: Vec<Toleration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub affinity: Option<Affinity>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pod_annotations: BTreeMap<String, String>,
-    /// Paused: the operator changes nothing of the deployment.
-    #[serde(default)]
-    pub paused: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct KalahariClusterStatus {
+pub struct KalahariBrokerStatus {
     #[serde(flatten)]
     pub common: CommonStatus,
-    /// Creating, Scaling, Upgrading, Running, Degraded, External.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<String>,
-    /// Nodes members of the cluster (1 for a single node).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub members: Option<i32>,
-    /// The broker's instance id and epoch, as last seen.
+    /// The broker's instance (`id/epoch`), as last seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
-    /// The admin API's URL.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin_url: Option<String>,
-    /// The Service clients connect to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service: Option<String>,
-    /// Image of every node once an upgrade is done.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
 }
 
-/// Every CRD, in order.
-pub fn all() -> Vec<k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition>
+/// Every CRD of the core, in order.
+pub fn all()
+-> Vec<k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition>
 {
     use kube::CustomResourceExt;
     vec![
-        KalahariCluster::crd(),
+        KalahariBroker::crd(),
         KalahariAddress::crd(),
         KalahariUser::crd(),
         KalahariPermission::crd(),

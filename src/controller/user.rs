@@ -1,0 +1,248 @@
+//! `KalahariUser`: a user declared on its broker, with a generated password
+//! kept in a Secret the resource owns (or a certificate subject); its role
+//! is `k8s:<username>`, which `KalahariPermission` grants name.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use k8s_openapi::ByteString;
+use k8s_openapi::api::core::v1::Secret;
+use kube::api::{Patch, PatchParams};
+use kube::runtime::controller::Action;
+use kube::runtime::finalizer::{Event, finalizer};
+use kube::{Api, Resource, ResourceExt};
+use serde_json::{Value, json};
+
+use super::{Ctx, FINALIZER, Tenancy, next, owner};
+use crate::broker::{self, Broker};
+use crate::crd::{Authentication, KalahariUser, user_role};
+use crate::error::Error;
+use crate::status::{self, Outcome, conditions};
+
+pub const MANAGER: &str = "kalahari-operator";
+
+/// A new password: 32 letters and digits.
+pub fn password() -> String {
+    use rand::distr::{Alphanumeric, SampleString};
+    Alphanumeric.sample_string(&mut rand::rng(), 32)
+}
+
+fn text(s: &Secret, k: &str) -> Option<String> {
+    s.data
+        .as_ref()
+        .and_then(|d| d.get(k))
+        .and_then(|ByteString(b)| String::from_utf8(b.clone()).ok())
+}
+
+/// The body of `PUT /api/v1/declared/users/{username}`.
+pub fn body(o: &KalahariUser, password: Option<&str>) -> Value {
+    let mut v = json!({
+        "owner": owner(o),
+        "roles": [user_role(&o.username())],
+    });
+    if let Some(p) = password {
+        v["password"] = p.into();
+    }
+    if let Some(s) = &o.spec.certificate_subject {
+        v["certificate_subjects"] = json!([s]);
+    }
+    if let Some(l) = &o.spec.limits
+        && let Value::Object(m) = super::snake(serde_json::to_value(l).unwrap_or_default())
+    {
+        for (k, x) in m {
+            v[k] = x;
+        }
+    }
+    v
+}
+
+/// What the user's Secret holds: its credentials and where to connect.
+pub fn secret_data(username: &str, password: Option<&str>, b: &Broker) -> BTreeMap<String, String> {
+    let mut d = BTreeMap::from([("username".to_owned(), username.to_owned())]);
+    if let Some(p) = password {
+        d.insert("password".into(), p.into());
+    }
+    if let Some(h) = &b.host {
+        d.insert("host".into(), h.clone());
+        d.insert("amqpPort".into(), b.amqp_port.to_string());
+        d.insert("mqttPort".into(), b.mqtt_port.to_string());
+        let auth = match password {
+            Some(p) => format!("{username}:{p}@"),
+            None => String::new(),
+        };
+        d.insert(
+            "amqpUrl".into(),
+            format!("amqp://{auth}{h}:{}", b.amqp_port),
+        );
+        d.insert(
+            "mqttUrl".into(),
+            format!("mqtt://{auth}{h}:{}", b.mqtt_port),
+        );
+    }
+    d
+}
+
+/// Writes the user's Secret (owned by the resource), keeping the password
+/// it holds; answers that password.
+async fn write_secret(o: &KalahariUser, ctx: &Ctx, b: &Broker) -> Result<Option<String>, Error> {
+    let ns = o.namespace().unwrap_or_default();
+    let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), &ns);
+    let name = o.secret_name();
+    let uid = o.uid().unwrap_or_default();
+    let existing = secrets.get_opt(&name).await?;
+    if let Some(s) = &existing
+        && !s.owner_references().iter().any(|r| r.uid == uid)
+    {
+        return Err(Error::Invalid(format!(
+            "Secret {name} exists and is not this KalahariUser's"
+        )));
+    }
+    let username = o.username();
+    let password = match o.spec.authentication {
+        Authentication::Certificate => None,
+        Authentication::Password => Some(
+            existing
+                .as_ref()
+                .filter(|s| text(s, "username").as_deref() == Some(username.as_str()))
+                .and_then(|s| text(s, "password"))
+                .unwrap_or_else(password),
+        ),
+    };
+    let owner_ref = o
+        .controller_owner_ref(&())
+        .ok_or_else(|| Error::Invalid("no uid".into()))?;
+    let secret = json!({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": name,
+            "namespace": ns,
+            "labels": { "app.kubernetes.io/managed-by": MANAGER, "kalahari.softwarity.io/user": o.name_any() },
+            "ownerReferences": [owner_ref],
+        },
+        "type": "Opaque",
+        "stringData": secret_data(&username, password.as_deref(), b),
+    });
+    secrets
+        .patch(
+            &name,
+            &PatchParams::apply(MANAGER).force(),
+            &Patch::Apply(&secret),
+        )
+        .await?;
+    Ok(password)
+}
+
+async fn declare(o: &KalahariUser, ctx: &Ctx) -> Result<Outcome, Error> {
+    let ns = o.namespace().unwrap_or_default();
+    let b = broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await?;
+    let t = Tenancy::load(&ctx.client, &ns).await?;
+    let scope = t.scope(&o.spec.broker_ref, &b.namespace);
+    let username = o.username();
+    scope.user(&username).map_err(Error::Policy)?;
+    if let Some(s) = &o.spec.certificate_subject {
+        scope.subject(s).map_err(Error::Policy)?;
+    }
+    let password = write_secret(o, ctx, &b).await?;
+    let v = b
+        .admin
+        .put("users", &username, &body(o, password.as_deref()))
+        .await?;
+    if v.get("status").and_then(|s| s.as_str()) == Some("conflict") {
+        return Ok(Outcome::Conflict(
+            v.get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        ));
+    }
+    Ok(Outcome::Ready(format!("user {username} declared")))
+}
+
+async fn apply(o: Arc<KalahariUser>, ctx: &Ctx, api: &Api<KalahariUser>) -> Result<Action, Error> {
+    let out = match declare(&o, ctx).await {
+        Ok(out) => out,
+        Err(Error::Kube(e)) => return Err(Error::Kube(e)),
+        Err(e) => Outcome::from(&e),
+    };
+    let generation = o.meta().generation;
+    let old = o
+        .status
+        .as_ref()
+        .map(|s| s.common.conditions.clone())
+        .unwrap_or_default();
+    status::patch(
+        api,
+        &o.name_any(),
+        json!({
+            "observedGeneration": generation,
+            "conditions": conditions(&old, generation, &out),
+            "username": o.username(),
+            "secretName": o.secret_name(),
+        }),
+    )
+    .await?;
+    Ok(next(ctx, matches!(out, Outcome::Ready(_))))
+}
+
+async fn cleanup(o: Arc<KalahariUser>, ctx: &Ctx) -> Result<Action, Error> {
+    let ns = o.namespace().unwrap_or_default();
+    let b = match broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await {
+        Err(Error::BrokerNotFound(_)) => return Ok(Action::await_change()),
+        r => r?,
+    };
+    b.admin
+        .delete("users", &o.username(), &owner(&*o), false, false)
+        .await?;
+    Ok(Action::await_change())
+}
+
+pub async fn reconcile(o: Arc<KalahariUser>, ctx: Arc<Ctx>) -> Result<Action, Error> {
+    let ns = o.namespace().unwrap_or_default();
+    let api: Api<KalahariUser> = Api::namespaced(ctx.client.clone(), &ns);
+    finalizer(&api, FINALIZER, o, |ev| async {
+        match ev {
+            Event::Apply(o) => apply(o, &ctx, &api).await,
+            Event::Cleanup(o) => cleanup(o, &ctx).await,
+        }
+    })
+    .await
+    .map_err(super::unwrap_finalizer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crd::{BrokerRef, KalahariUserSpec, UserLimits};
+
+    #[test]
+    fn a_user_gets_its_role_and_limits() {
+        let mut u = KalahariUser::new(
+            "api",
+            KalahariUserSpec {
+                broker_ref: BrokerRef {
+                    name: "k".into(),
+                    namespace: None,
+                },
+                username: None,
+                authentication: Authentication::Password,
+                certificate_subject: None,
+                secret_name: None,
+                limits: Some(UserLimits {
+                    max_connections: Some(10),
+                    ..Default::default()
+                }),
+            },
+        );
+        u.metadata.namespace = Some("shop".into());
+        assert_eq!(u.username(), "shop-api");
+        assert_eq!(u.secret_name(), "api-kalahari");
+        let b = body(&u, Some("pw"));
+        assert_eq!(b["roles"], json!(["k8s:shop-api"]));
+        assert_eq!(b["max_connections"], 10);
+        assert_eq!(b["password"], "pw");
+        let p = password();
+        assert_eq!(p.len(), 32);
+        assert_ne!(p, password());
+    }
+}

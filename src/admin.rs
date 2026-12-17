@@ -66,9 +66,7 @@ pub fn segment(s: &str) -> String {
 impl Admin {
     /// `base`: `https://host:8161`; `ca`: a PEM CA certificate to trust.
     pub fn new(base: &str, credentials: Credentials, ca: Option<&[u8]>) -> anyhow::Result<Admin> {
-        let mut b = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(5));
+        let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(5));
         if let Some(pem) = ca {
             for c in reqwest::Certificate::from_pem_bundle(pem)? {
                 b = b.add_root_certificate(c);
@@ -85,8 +83,27 @@ impl Admin {
         &self.base
     }
 
-    async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, AdminError> {
-        let mut req = self.http.request(method, format!("{}{path}", self.base));
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, AdminError> {
+        self.call_within(method, path, body, Duration::from_secs(60))
+            .await
+    }
+
+    async fn call_within(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        within: Duration,
+    ) -> Result<Value, AdminError> {
+        let mut req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .timeout(within);
         req = match &self.credentials {
             Credentials::Basic { username, password } => req.basic_auth(username, Some(password)),
             Credentials::Bearer(t) => req.bearer_auth(t),
@@ -112,9 +129,9 @@ impl Admin {
         Err(match status {
             StatusCode::CONFLICT => AdminError::Conflict(message),
             StatusCode::NOT_FOUND => AdminError::NotFound(message),
-            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
-                AdminError::Unreachable(message)
-            }
+            StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => AdminError::Unreachable(message),
             s => AdminError::Refused {
                 status: s.as_u16(),
                 message,
@@ -175,22 +192,34 @@ impl Admin {
         serde_json::from_value(v.get("instance").cloned().unwrap_or_default()).map_err(|e| {
             AdminError::Refused {
                 status: 200,
-                message: format!("no instance in /api/v1/config ({e}): a broker too old for the operator"),
+                message: format!(
+                    "no instance in /api/v1/config ({e}): a broker too old for the operator"
+                ),
             }
         })
     }
 
     /// `GET /api/v1/cluster`.
+    #[cfg(feature = "cluster")]
     pub async fn cluster(&self) -> Result<Value, AdminError> {
         self.call(Method::GET, "/api/v1/cluster", None).await
     }
 
     /// A node joins the cluster.
+    #[cfg(feature = "cluster")]
     pub async fn add_node(&self, body: &Value) -> Result<Value, AdminError> {
-        self.call(Method::POST, "/api/v1/cluster/nodes", Some(body)).await
+        // It answers once the node caught up with every partition.
+        self.call_within(
+            Method::POST,
+            "/api/v1/cluster/nodes",
+            Some(body),
+            Duration::from_secs(1800),
+        )
+        .await
     }
 
     /// A node leaves the cluster.
+    #[cfg(feature = "cluster")]
     pub async fn remove_node(&self, id: u64) -> Result<(), AdminError> {
         match self
             .call(Method::DELETE, &format!("/api/v1/cluster/nodes/{id}"), None)

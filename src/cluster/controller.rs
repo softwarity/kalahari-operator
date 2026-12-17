@@ -1,0 +1,865 @@
+//! `KalahariCluster`: a broker the operator deploys (one node, or a Raft
+//! cluster of three and more), and the `KalahariBroker` of the same name
+//! through which the core declares objects in it.
+//!
+//! Deployed: a StatefulSet (one pod per node, a volume each), a Service for
+//! clients and a headless one between the nodes, a ConfigMap with each
+//! node's `kalahari.toml`, a Secret with the operator's admin credentials
+//! and one with the certificates (generated, or issued by cert-manager).
+//! Scaling and upgrades follow Kalahari's procedure (`docs/cluster.md`):
+//!
+//! ```text
+//!  scale up    StatefulSet replicas → new pods ready → POST /api/v1/cluster/nodes
+//!  scale down  DELETE /api/v1/cluster/nodes/{id} → StatefulSet replicas
+//!  upgrade     OnDelete: one outdated pod deleted at a time, the next only
+//!              once every node is back, every partition led and caught up
+//! ```
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use k8s_openapi::ByteString;
+use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::core::v1::{ConfigMap, Pod, Secret, Service};
+use kube::api::{DeleteParams, DynamicObject, ListParams, Patch, PatchParams};
+use kube::core::{ApiResource, GroupVersionKind};
+use kube::runtime::controller::Action;
+use kube::{Api, Resource, ResourceExt};
+use serde_json::{Value, json};
+
+use super::KalahariCluster;
+use crate::admin::Admin;
+use crate::broker::{self, AMQP_PORT, MQTT_PORT};
+use crate::controller::Ctx;
+use crate::controller::user::{MANAGER, password};
+use crate::crd::{KalahariBrokerSpec, SecretKeyRef};
+use crate::error::Error;
+use crate::status::{self, Outcome, conditions};
+
+pub const ADMIN_PORT: u16 = 8161;
+pub const RAFT_PORT: u16 = 7000;
+const DATA: &str = "/var/lib/kalahari";
+const CONFIG: &str = "/etc/kalahari";
+const TLS: &str = "/etc/kalahari-tls";
+const AMQPS_PORT: u16 = 5671;
+const MQTTS_PORT: u16 = 8883;
+
+/// The Secret holding the operator's admin credentials.
+pub fn admin_secret(cluster: &str) -> String {
+    format!("{cluster}-admin")
+}
+
+/// The Secret holding the certificates.
+pub fn tls_secret(cluster: &str) -> String {
+    format!("{cluster}-tls")
+}
+
+/// The admin API, through the Service.
+pub fn admin_url(cluster: &str, namespace: &str) -> String {
+    format!("https://{cluster}.{namespace}.svc:{ADMIN_PORT}")
+}
+
+/// The admin API of one node (`ordinal` from 0).
+pub fn node_admin_url(cluster: &str, namespace: &str, ordinal: i32) -> String {
+    format!("https://{cluster}-{ordinal}.{cluster}-nodes.{namespace}.svc:{ADMIN_PORT}")
+}
+
+/// The `KalahariBroker` the cluster is declared in through.
+pub fn broker_spec(cluster: &str, namespace: &str) -> KalahariBrokerSpec {
+    KalahariBrokerSpec {
+        admin_url: admin_url(cluster, namespace),
+        credentials_secret: admin_secret(cluster),
+        ca: Some(SecretKeyRef {
+            name: tls_secret(cluster),
+            key: "ca.crt".into(),
+        }),
+        host: Some(format!("{cluster}.{namespace}.svc")),
+        amqp_port: Some(AMQP_PORT),
+        mqtt_port: Some(MQTT_PORT),
+    }
+}
+
+/// The admin API of the cluster (`url`: one node's, else the Service's).
+async fn managed_admin(
+    ctx: &Ctx,
+    cluster: &str,
+    namespace: &str,
+    url: Option<&str>,
+) -> Result<Admin, Error> {
+    Ok(broker::connect(
+        &ctx.client,
+        namespace,
+        &broker_spec(cluster, namespace),
+        url,
+    )
+    .await?
+    .admin)
+}
+
+fn ns(o: &KalahariCluster) -> String {
+    o.namespace().unwrap_or_default()
+}
+
+fn labels(o: &KalahariCluster) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("app.kubernetes.io/name".into(), "kalahari".into()),
+        ("app.kubernetes.io/instance".into(), o.name_any()),
+        ("app.kubernetes.io/managed-by".into(), MANAGER.into()),
+    ])
+}
+
+fn owner_ref(o: &KalahariCluster) -> Value {
+    serde_json::to_value(o.controller_owner_ref(&())).unwrap_or_default()
+}
+
+/// The headless Service between the nodes.
+fn nodes_service(name: &str) -> String {
+    format!("{name}-nodes")
+}
+
+/// A node's host (`id` from 1).
+fn node_host(name: &str, namespace: &str, id: i32) -> String {
+    format!("{name}-{}.{}.{namespace}.svc", id - 1, nodes_service(name))
+}
+
+/// The names the certificate covers: the Service, every node.
+pub fn dns_names(name: &str, namespace: &str) -> Vec<String> {
+    let nodes = nodes_service(name);
+    vec![
+        name.to_owned(),
+        format!("{name}.{namespace}"),
+        format!("{name}.{namespace}.svc"),
+        format!("{name}.{namespace}.svc.cluster.local"),
+        format!("*.{nodes}.{namespace}.svc"),
+        format!("*.{nodes}.{namespace}.svc.cluster.local"),
+    ]
+}
+
+/// One node's `kalahari.toml`: what the operator sets, then the spec's own.
+pub fn node_config(o: &KalahariCluster, id: i32, nodes: i32) -> String {
+    let name = o.name_any();
+    let namespace = ns(o);
+    let mut t = format!(
+        r##"# Written by the Kalahari operator for {namespace}/{name}, node {id}: changes are overwritten.
+[broker]
+data_dir = "{DATA}"
+
+[[listeners]]
+name = "amqp"
+bind = "0.0.0.0:{AMQP_PORT}"
+allow_plain_without_tls = true
+
+[[listeners]]
+name = "amqps"
+bind = "0.0.0.0:{AMQPS_PORT}"
+tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
+
+[[listeners]]
+name = "mqtt"
+bind = "0.0.0.0:{MQTT_PORT}"
+protocol = "mqtt"
+allow_plain_without_tls = true
+
+[[listeners]]
+name = "mqtts"
+bind = "0.0.0.0:{MQTTS_PORT}"
+protocol = "mqtt"
+tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
+
+[admin]
+bind = "0.0.0.0:{ADMIN_PORT}"
+tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
+
+# The operator's user (KALAHARI_USER) and the administrators: everything.
+[[security]]
+match = "#"
+all = ["admin"]
+"##
+    );
+    if o.spec.replicas.unwrap_or(1) >= 3 {
+        let partitions = o
+            .spec
+            .partitions
+            .map(|p| format!("partitions = {p}\n"))
+            .unwrap_or_default();
+        t.push_str(&format!(
+            "\n[cluster]\nnode_id = {id}\nbind = \"0.0.0.0:{RAFT_PORT}\"\n{partitions}\n[cluster.tls]\ncert = \"{TLS}/tls.crt\"\nkey = \"{TLS}/tls.key\"\nca = \"{TLS}/ca.crt\"\n"
+        ));
+        for n in 1..=nodes {
+            let h = node_host(&name, &namespace, n);
+            t.push_str(&format!(
+                "\n[cluster.nodes.{n}]\nraft = \"{h}:{RAFT_PORT}\"\namqp = \"{h}:{AMQP_PORT}\"\nmqtt = \"{h}:{MQTT_PORT}\"\n"
+            ));
+        }
+    }
+    if let Some(extra) = &o.spec.config {
+        t.push_str("\n# From the KalahariCluster's spec.config.\n");
+        t.push_str(extra);
+        t.push('\n');
+    }
+    t
+}
+
+fn text(s: &Secret, k: &str) -> Option<String> {
+    s.data
+        .as_ref()
+        .and_then(|d| d.get(k))
+        .and_then(|ByteString(b)| String::from_utf8(b.clone()).ok())
+}
+
+async fn apply_json<K>(api: &Api<K>, name: &str, v: &Value) -> Result<(), Error>
+where
+    K: Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    api.patch(name, &PatchParams::apply(MANAGER).force(), &Patch::Apply(v))
+        .await?;
+    Ok(())
+}
+
+/// The operator's admin credentials (kept once made).
+async fn ensure_admin_secret(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
+    let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), &ns(o));
+    let name = admin_secret(&o.name_any());
+    if let Some(s) = secrets.get_opt(&name).await?
+        && text(&s, "password").is_some()
+    {
+        return Ok(());
+    }
+    apply_json(
+        &secrets,
+        &name,
+        &json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "type": "Opaque",
+            "stringData": { "username": "kalahari-operator", "password": password() },
+        }),
+    )
+    .await
+}
+
+/// A CA and a certificate for every name of the cluster, signed by it.
+pub fn generate_tls(names: Vec<String>) -> anyhow::Result<BTreeMap<String, String>> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+        KeyPair, KeyUsagePurpose,
+    };
+    let ca_key = KeyPair::generate()?;
+    let mut ca = CertificateParams::new(Vec::<String>::new())?;
+    ca.distinguished_name
+        .push(DnType::CommonName, "Kalahari cluster CA");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    ca.not_after = rcgen::date_time_ymd(2046, 1, 1);
+    let ca_cert = ca.self_signed(&ca_key)?;
+    let issuer = Issuer::new(ca, ca_key);
+    let key = KeyPair::generate()?;
+    let mut leaf = CertificateParams::new(names.clone())?;
+    leaf.distinguished_name
+        .push(DnType::CommonName, names[0].clone());
+    leaf.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
+    leaf.extended_key_usages = vec![
+        ExtendedKeyUsagePurpose::ServerAuth,
+        ExtendedKeyUsagePurpose::ClientAuth,
+    ];
+    leaf.not_after = rcgen::date_time_ymd(2036, 1, 1);
+    let cert = leaf.signed_by(&key, &issuer)?;
+    Ok(BTreeMap::from([
+        ("ca.crt".into(), ca_cert.pem()),
+        ("tls.crt".into(), cert.pem()),
+        ("tls.key".into(), key.serialize_pem()),
+    ]))
+}
+
+/// The certificates: a cert-manager `Certificate`, or generated once.
+async fn ensure_tls(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
+    let name = tls_secret(&o.name_any());
+    let names = dns_names(&o.name_any(), &ns(o));
+    if let Some(issuer) = o.spec.tls.as_ref().and_then(|t| t.issuer_ref.as_ref()) {
+        let gvk = GroupVersionKind::gvk("cert-manager.io", "v1", "Certificate");
+        let api: Api<DynamicObject> =
+            Api::namespaced_with(ctx.client.clone(), &ns(o), &ApiResource::from_gvk(&gvk));
+        let cert = json!({
+            "apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+            "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "spec": {
+                "secretName": name,
+                "commonName": names[2],
+                "dnsNames": names,
+                "usages": ["server auth", "client auth", "digital signature", "key encipherment"],
+                "issuerRef": { "name": issuer.name, "kind": issuer.kind.clone().unwrap_or_else(|| "Issuer".into()), "group": "cert-manager.io" },
+            },
+        });
+        return api
+            .patch(
+                &name,
+                &PatchParams::apply(MANAGER).force(),
+                &Patch::Apply(&cert),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::NotReady(format!("cert-manager Certificate {name}: {e}")));
+    }
+    let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), &ns(o));
+    if let Some(s) = secrets.get_opt(&name).await?
+        && text(&s, "ca.crt").is_some()
+        && text(&s, "tls.crt").is_some()
+    {
+        return Ok(());
+    }
+    let data = generate_tls(names).map_err(|e| Error::Invalid(e.to_string()))?;
+    apply_json(
+        &secrets,
+        &name,
+        &json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "type": "kubernetes.io/tls",
+            "stringData": data,
+        }),
+    )
+    .await
+}
+
+async fn ensure_config(o: &KalahariCluster, ctx: &Ctx, nodes: i32) -> Result<(), Error> {
+    let cms: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), &ns(o));
+    let name = format!("{}-config", o.name_any());
+    let data: BTreeMap<String, String> = (1..=nodes.max(1))
+        .map(|id| (format!("node-{id}.toml"), node_config(o, id, nodes)))
+        .collect();
+    apply_json(
+        &cms,
+        &name,
+        &json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "data": data,
+        }),
+    )
+    .await
+}
+
+async fn ensure_services(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
+    let api: Api<Service> = Api::namespaced(ctx.client.clone(), &ns(o));
+    let name = o.name_any();
+    let port = |n: &str, p: u16| json!({ "name": n, "port": p, "targetPort": p });
+    let svc = o.spec.service.clone().unwrap_or_default();
+    apply_json(
+        &api,
+        &name,
+        &json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "annotations": svc.annotations, "ownerReferences": [owner_ref(o)] },
+            "spec": {
+                "type": svc.r#type.unwrap_or_else(|| "ClusterIP".into()),
+                "selector": labels(o),
+                "ports": [port("amqp", AMQP_PORT), port("amqps", AMQPS_PORT), port("mqtt", MQTT_PORT), port("mqtts", MQTTS_PORT), port("admin", ADMIN_PORT)],
+            },
+        }),
+    )
+    .await?;
+    let nodes = nodes_service(&name);
+    apply_json(
+        &api,
+        &nodes,
+        &json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": nodes, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "spec": {
+                "clusterIP": "None",
+                "publishNotReadyAddresses": true,
+                "selector": labels(o),
+                "ports": [port("raft", RAFT_PORT), port("amqp", AMQP_PORT), port("mqtt", MQTT_PORT), port("admin", ADMIN_PORT)],
+            },
+        }),
+    )
+    .await
+}
+
+/// The `KalahariBroker` of the cluster, for `brokerRef`.
+async fn ensure_broker(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
+    let api: Api<crate::crd::KalahariBroker> = Api::namespaced(ctx.client.clone(), &ns(o));
+    apply_json(
+        &api,
+        &o.name_any(),
+        &json!({
+            "apiVersion": "kalahari.softwarity.io/v1alpha1", "kind": "KalahariBroker",
+            "metadata": { "name": o.name_any(), "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+            "spec": broker_spec(&o.name_any(), &ns(o)),
+        }),
+    )
+    .await
+}
+
+/// The StatefulSet, at `replicas` pods.
+fn statefulset(o: &KalahariCluster, image: &str, replicas: i32) -> Value {
+    let name = o.name_any();
+    let s = &o.spec;
+    let storage = s.storage.clone().unwrap_or_default();
+    let probe = |delay: i32, failures: i32| {
+        json!({
+            "httpGet": { "path": "/health", "port": ADMIN_PORT, "scheme": "HTTPS" },
+            "initialDelaySeconds": delay, "periodSeconds": 5, "failureThreshold": failures,
+        })
+    };
+    let mut volumes = vec![
+        json!({ "name": "config", "configMap": { "name": format!("{name}-config") } }),
+        json!({ "name": "tls", "secret": { "secretName": tls_secret(&name) } }),
+    ];
+    let mut claims = Vec::new();
+    if storage.ephemeral {
+        volumes.push(json!({ "name": "data", "emptyDir": {} }));
+    } else {
+        let mut spec = json!({
+            "accessModes": ["ReadWriteOnce"],
+            "resources": { "requests": { "storage": storage.size.clone().unwrap_or_else(|| "1Gi".into()) } },
+        });
+        if let Some(c) = &storage.storage_class_name {
+            spec["storageClassName"] = c.clone().into();
+        }
+        claims.push(json!({ "metadata": { "name": "data", "labels": labels(o) }, "spec": spec }));
+    }
+    let secret_env = |env: &str, key: &str| json!({ "name": env, "valueFrom": { "secretKeyRef": { "name": admin_secret(&name), "key": key } } });
+    let mut pod_labels = labels(o);
+    pod_labels.insert("kalahari.softwarity.io/cluster".into(), name.clone());
+    let mut container = json!({
+        "name": "kalahari",
+        "image": image,
+        "command": ["/bin/sh", "-c", format!("exec kalahari --config {CONFIG}/node-$((POD_INDEX + 1)).toml")],
+        "env": [
+            { "name": "POD_INDEX", "valueFrom": { "fieldRef": { "fieldPath": "metadata.labels['apps.kubernetes.io/pod-index']" } } },
+            secret_env("KALAHARI_USER", "username"),
+            secret_env("KALAHARI_PASSWORD", "password"),
+        ],
+        "ports": [
+            { "name": "amqp", "containerPort": AMQP_PORT }, { "name": "amqps", "containerPort": AMQPS_PORT },
+            { "name": "mqtt", "containerPort": MQTT_PORT }, { "name": "mqtts", "containerPort": MQTTS_PORT },
+            { "name": "admin", "containerPort": ADMIN_PORT }, { "name": "raft", "containerPort": RAFT_PORT },
+        ],
+        "readinessProbe": probe(3, 3),
+        "livenessProbe": probe(30, 6),
+        "volumeMounts": [
+            { "name": "config", "mountPath": CONFIG, "readOnly": true },
+            { "name": "tls", "mountPath": TLS, "readOnly": true },
+            { "name": "data", "mountPath": DATA },
+        ],
+        "securityContext": {
+            "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+            "capabilities": { "drop": ["ALL"] },
+        },
+    });
+    if let Some(p) = &s.image_pull_policy {
+        container["imagePullPolicy"] = p.clone().into();
+    }
+    if let Some(r) = &s.resources {
+        container["resources"] = serde_json::to_value(r).unwrap_or_default();
+    }
+    let mut pod = json!({
+        "securityContext": {
+            "runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+            "seccompProfile": { "type": "RuntimeDefault" },
+        },
+        "terminationGracePeriodSeconds": 60,
+        "containers": [container],
+        "volumes": volumes,
+    });
+    if !s.node_selector.is_empty() {
+        pod["nodeSelector"] = json!(s.node_selector);
+    }
+    if !s.tolerations.is_empty() {
+        pod["tolerations"] = serde_json::to_value(&s.tolerations).unwrap_or_default();
+    }
+    if let Some(a) = &s.affinity {
+        pod["affinity"] = serde_json::to_value(a).unwrap_or_default();
+    }
+    json!({
+        "apiVersion": "apps/v1", "kind": "StatefulSet",
+        "metadata": { "name": name, "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
+        "spec": {
+            "replicas": replicas,
+            "serviceName": nodes_service(&name),
+            "podManagementPolicy": "Parallel",
+            "updateStrategy": { "type": "OnDelete" },
+            "persistentVolumeClaimRetentionPolicy": { "whenScaled": "Delete", "whenDeleted": "Retain" },
+            "selector": { "matchLabels": labels(o) },
+            "template": {
+                "metadata": { "labels": pod_labels, "annotations": s.pod_annotations },
+                "spec": pod,
+            },
+            "volumeClaimTemplates": claims,
+        },
+    })
+}
+
+/// Why a cluster is not healthy, if it is not: each node answers, every
+/// partition is led, every copy caught up.
+pub fn unhealthy(statuses: &[Value], members: usize) -> Option<String> {
+    if statuses.len() < members {
+        return Some(format!("{} of {members} nodes answer", statuses.len()));
+    }
+    for s in statuses {
+        for p in s
+            .get("partitions")
+            .and_then(|p| p.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let id = p.get("partition").and_then(|x| x.as_u64()).unwrap_or(0);
+            if p.get("leader").is_none_or(|l| l.is_null()) {
+                return Some(format!("partition {id} has no leader"));
+            }
+            for (node, behind) in p
+                .get("behind")
+                .and_then(|b| b.as_object())
+                .into_iter()
+                .flatten()
+            {
+                if behind.as_u64().unwrap_or(u64::MAX) > 1000 {
+                    return Some(format!("node {node} is behind on partition {id}"));
+                }
+            }
+            for (node, alive) in p
+                .get("alive")
+                .and_then(|b| b.as_object())
+                .into_iter()
+                .flatten()
+            {
+                if alive.as_bool() == Some(false) {
+                    return Some(format!("node {node} is not heard from on partition {id}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Every node's `GET /api/v1/cluster` that answers.
+async fn statuses(o: &KalahariCluster, ctx: &Ctx, nodes: i32) -> Vec<Value> {
+    let mut out = Vec::new();
+    for i in 0..nodes {
+        let url = node_admin_url(&o.name_any(), &ns(o), i);
+        if let Ok(a) = managed_admin(ctx, &o.name_any(), &ns(o), Some(&url)).await
+            && let Ok(v) = a.cluster().await
+        {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn ready(p: &Pod) -> bool {
+    p.status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
+}
+
+fn ordinal(p: &Pod) -> i32 {
+    p.name_any()
+        .rsplit('-')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(-1)
+}
+
+/// What the deployment is doing, for the status.
+struct Progress {
+    phase: &'static str,
+    outcome: Outcome,
+    members: i32,
+}
+
+async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
+    let name = o.name_any();
+    let namespace = ns(o);
+    let desired = o.spec.replicas.unwrap_or(1);
+    let clustered = desired >= 3;
+    let image = o
+        .spec
+        .image
+        .clone()
+        .unwrap_or_else(|| ctx.default_image.clone());
+    let sts_api: Api<StatefulSet> = Api::namespaced(ctx.client.clone(), &namespace);
+    let pods_api: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
+    ensure_admin_secret(o, ctx).await?;
+    ensure_tls(o, ctx).await?;
+    ensure_services(o, ctx).await?;
+    ensure_broker(o, ctx).await?;
+    let current = sts_api.get_opt(&name).await?;
+    let running = current
+        .as_ref()
+        .and_then(|s| s.spec.as_ref())
+        .and_then(|s| s.replicas)
+        .unwrap_or(desired);
+    let pods = pods_api
+        .list(&ListParams::default().labels(&format!(
+            "app.kubernetes.io/instance={name},app.kubernetes.io/managed-by={MANAGER}"
+        )))
+        .await?
+        .items;
+    let all_ready = |n: i32| pods.iter().filter(|p| ordinal(p) < n && ready(p)).count() as i32 == n;
+    let service_admin = || managed_admin(ctx, &name, &namespace, None);
+    // Scaling down: the nodes leave the cluster first, then their pods go.
+    if clustered && current.is_some() && desired < running {
+        let admin = service_admin().await?;
+        let members = members_of(&admin).await?;
+        for id in (desired + 1..=running).rev() {
+            if members.contains(&(id as u64)) {
+                admin.remove_node(id as u64).await?;
+                tracing::info!(cluster = %name, node = id, "node removed from the cluster");
+            }
+        }
+        ensure_config(o, ctx, desired).await?;
+        apply_json(&sts_api, &name, &statefulset(o, &image, desired)).await?;
+        return Ok(Progress {
+            phase: "Scaling",
+            outcome: Outcome::Failed("Scaling", format!("scaling down to {desired} nodes")),
+            members: desired,
+        });
+    }
+    // The configuration lists every node up to the larger count.
+    let nodes = desired.max(running);
+    ensure_config(o, ctx, nodes).await?;
+    apply_json(&sts_api, &name, &statefulset(o, &image, nodes)).await?;
+    if !all_ready(nodes) {
+        let n = pods.iter().filter(|p| ready(p)).count();
+        return Ok(Progress {
+            phase: if current.is_none() {
+                "Creating"
+            } else {
+                "Scaling"
+            },
+            outcome: Outcome::Failed("PodsNotReady", format!("{n} of {nodes} pods ready")),
+            members: running.min(n as i32),
+        });
+    }
+    // Scaling up: the new nodes join, one at a time.
+    if clustered {
+        let admin = service_admin().await?;
+        let members = members_of(&admin).await?;
+        for id in 1..=nodes {
+            if !members.contains(&(id as u64)) {
+                let h = node_host(&name, &namespace, id);
+                tracing::info!(cluster = %name, node = id, "node joining the cluster");
+                admin
+                    .add_node(&json!({
+                        "id": id,
+                        "raft": format!("{h}:{RAFT_PORT}"),
+                        "amqp": format!("{h}:{AMQP_PORT}"),
+                        "mqtt": format!("{h}:{MQTT_PORT}"),
+                    }))
+                    .await?;
+                return Ok(Progress {
+                    phase: "Scaling",
+                    outcome: Outcome::Failed("Scaling", format!("node {id} joined")),
+                    members: members.len() as i32 + 1,
+                });
+            }
+        }
+        if let Some(why) = unhealthy(&statuses(o, ctx, nodes).await, nodes as usize) {
+            return Ok(Progress {
+                phase: "Degraded",
+                outcome: Outcome::Failed("ClusterNotHealthy", why),
+                members: members.len() as i32,
+            });
+        }
+    }
+    // Upgrading: one outdated pod at a time, once everything is healthy.
+    let revision = sts_api
+        .get(&name)
+        .await?
+        .status
+        .and_then(|s| s.update_revision)
+        .unwrap_or_default();
+    let mut outdated: Vec<&Pod> = pods
+        .iter()
+        .filter(|p| {
+            ordinal(p) < nodes
+                && p.labels()
+                    .get("controller-revision-hash")
+                    .map(String::as_str)
+                    != Some(revision.as_str())
+        })
+        .collect();
+    outdated.sort_by_key(|p| -ordinal(p));
+    if let Some(p) = outdated.first()
+        && !revision.is_empty()
+    {
+        tracing::info!(cluster = %name, pod = %p.name_any(), "upgrading: pod restarted with the new template");
+        pods_api
+            .delete(&p.name_any(), &DeleteParams::default())
+            .await?;
+        return Ok(Progress {
+            phase: "Upgrading",
+            outcome: Outcome::Failed(
+                "Upgrading",
+                format!("{} restarted, {} to go", p.name_any(), outdated.len() - 1),
+            ),
+            members: nodes,
+        });
+    }
+    Ok(Progress {
+        phase: "Running",
+        outcome: Outcome::Ready(format!("{nodes} node(s) running {image}")),
+        members: nodes,
+    })
+}
+
+async fn members_of(admin: &Admin) -> Result<Vec<u64>, Error> {
+    let v = admin.cluster().await?;
+    Ok(v.get("nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_u64())
+        .collect())
+}
+
+pub async fn reconcile(o: Arc<KalahariCluster>, ctx: Arc<Ctx>) -> Result<Action, Error> {
+    let api: Api<KalahariCluster> = Api::namespaced(ctx.client.clone(), &ns(&o));
+    let generation = o.metadata.generation;
+    let old = o
+        .status
+        .as_ref()
+        .map(|s| s.common.conditions.clone())
+        .unwrap_or_default();
+    let (phase, outcome, members, admin_url) = if o.spec.paused {
+        (
+            "Paused",
+            Outcome::Ready("paused: nothing changed".into()),
+            o.status.as_ref().and_then(|s| s.members),
+            None,
+        )
+    } else {
+        match deploy(&o, &ctx).await {
+            Ok(p) => (
+                p.phase,
+                p.outcome,
+                Some(p.members),
+                Some(admin_url(&o.name_any(), &ns(&o))),
+            ),
+            Err(Error::Kube(e)) => return Err(Error::Kube(e)),
+            Err(e) => ("Degraded", Outcome::from(&e), None, None),
+        }
+    };
+    let instance = match &outcome {
+        Outcome::Ready(_) => match managed_admin(&ctx, &o.name_any(), &ns(&o), None).await {
+            Ok(a) => a.instance().await.ok().map(|i| i.to_string()),
+            Err(_) => None,
+        },
+        _ => None,
+    };
+    let mut st = json!({
+        "observedGeneration": generation,
+        "conditions": conditions(&old, generation, &outcome),
+        "phase": phase,
+    });
+    if let Some(m) = members {
+        st["members"] = m.into();
+    }
+    if let Some(u) = admin_url {
+        st["adminUrl"] = u.into();
+    }
+    if let Some(i) = instance {
+        st["instance"] = i.into();
+    }
+    st["service"] = format!("{}.{}.svc", o.name_any(), ns(&o)).into();
+    if matches!(outcome, Outcome::Ready(_)) {
+        st["image"] = o
+            .spec
+            .image
+            .clone()
+            .unwrap_or_else(|| ctx.default_image.clone())
+            .into();
+    }
+    status::patch(&api, &o.name_any(), st).await?;
+    let settled = matches!(outcome, Outcome::Ready(_));
+    Ok(Action::requeue(if settled {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(5)
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster::KalahariClusterSpec;
+
+    fn cluster(replicas: i32) -> KalahariCluster {
+        let mut c = KalahariCluster::new(
+            "kb",
+            KalahariClusterSpec {
+                replicas: Some(replicas),
+                image: None,
+                image_pull_policy: None,
+                partitions: Some(6),
+                storage: None,
+                resources: None,
+                tls: None,
+                config: Some(
+                    "[[address_settings]]\nmatch = \"#\"\nmax_delivery_attempts = 5".into(),
+                ),
+                service: None,
+                node_selector: Default::default(),
+                tolerations: vec![],
+                affinity: None,
+                pod_annotations: Default::default(),
+                paused: false,
+            },
+        );
+        c.metadata.namespace = Some("msg".into());
+        c
+    }
+
+    #[test]
+    fn each_node_gets_its_config_and_the_others_addresses() {
+        let t = node_config(&cluster(3), 2, 3);
+        let v: toml::Value = toml::from_str(&t).expect("valid TOML");
+        assert_eq!(v["cluster"]["node_id"].as_integer(), Some(2));
+        assert_eq!(v["cluster"]["partitions"].as_integer(), Some(6));
+        assert_eq!(
+            v["cluster"]["nodes"]["3"]["raft"].as_str(),
+            Some("kb-2.kb-nodes.msg.svc:7000")
+        );
+        assert!(v["admin"]["tls"].is_table());
+        assert_eq!(
+            v["address_settings"][0]["max_delivery_attempts"].as_integer(),
+            Some(5)
+        );
+        let single: toml::Value = toml::from_str(&node_config(&cluster(1), 1, 1)).unwrap();
+        assert!(single.get("cluster").is_none(), "one node: no [cluster]");
+    }
+
+    #[test]
+    fn the_certificate_names_every_node() {
+        let names = dns_names("kb", "msg");
+        let tls = generate_tls(names).unwrap();
+        assert!(tls["ca.crt"].starts_with("-----BEGIN CERTIFICATE-----"));
+        assert!(tls["tls.key"].contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn health_needs_every_node_every_leader_and_caught_up_copies() {
+        let ok = json!({ "partitions": [{ "partition": 0, "leader": 1, "behind": { "2": 0, "3": 4 }, "alive": { "2": true, "3": true } }] });
+        assert_eq!(unhealthy(&[ok.clone(), ok.clone(), ok.clone()], 3), None);
+        assert!(unhealthy(&[ok.clone(), ok.clone()], 3).is_some());
+        let leaderless = json!({ "partitions": [{ "partition": 1, "leader": null }] });
+        assert!(
+            unhealthy(&[ok.clone(), ok.clone(), leaderless], 3)
+                .unwrap()
+                .contains("no leader")
+        );
+        let behind =
+            json!({ "partitions": [{ "partition": 0, "leader": 1, "behind": { "3": 50000 } }] });
+        assert!(
+            unhealthy(&[ok.clone(), ok, behind], 3)
+                .unwrap()
+                .contains("behind")
+        );
+    }
+}
