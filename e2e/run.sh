@@ -100,12 +100,11 @@ step "broker restart, its data lost: everything declared again"
 before=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 kubectl -n messaging delete pod kalahari-0 --wait
 kubectl -n messaging rollout status statefulset/kalahari --timeout=$T
-for i in $(seq 1 60); do
-  declared 2>/dev/null | grep -q '"name":"shop-app"' && break
-  sleep 2
-done
-declared | grep -q '"name":"shop-app"' || fail "shop-app not declared again after the broker's loss"
-declared | grep -q '"name":"shop.orders"' || fail "shop.orders not declared again"
+back() { local d; d=$(declared 2>/dev/null) || return 1
+  for n in shop-app shop.orders shop.events shop.app.0.0; do
+    echo "$d" | grep -q "\"name\":\"$n\"" || return 1; done; }
+for i in $(seq 1 60); do back && break; sleep 2; done
+back || fail "not everything declared again after the broker's loss: $(declared)"
 after=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 [ "$before" != "$after" ] || fail "the broker's instance did not change"
 echo "ok: instance $before -> $after, declared again"

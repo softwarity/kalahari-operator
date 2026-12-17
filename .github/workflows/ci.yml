@@ -42,6 +42,10 @@ jobs:
           { echo '{{- if .Values.cluster.enabled }}'; cargo run --locked -q -- crds --cluster; echo '{{- end }}'; } \
             > charts/kalahari-operator-chart/templates/crd-kalahariclusters.yaml
           git diff --exit-code charts/ || { echo "::error::CRDs out of date: run the commands above"; exit 1; }
+      - name: The documentation's reference is the CRDs'
+        run: |
+          cargo run --locked -q -- crds --core --json | python3 docs/scripts/reference.py
+          git diff --exit-code docs/src/app/pages/reference-data.ts || { echo "::error::run the command above"; exit 1; }
 
   chart:
     name: Helm chart
