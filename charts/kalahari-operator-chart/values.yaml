@@ -1,0 +1,33 @@
+image:
+  repository: docker.io/softwarity/kalahari-operator
+  # The chart's appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Every resource is declared again on its broker this often (seconds).
+resyncSeconds: 300
+
+# KalahariCluster: brokers deployed by the operator. Off: the operator only
+# declares objects in brokers (KalahariBroker) and gets no rights on
+# StatefulSets, Services, ConfigMaps or Pods.
+cluster:
+  enabled: false
+  # The broker image of a KalahariCluster that names none.
+  defaultImage: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+logLevel: info,kube=warn
+
+resources:
+  requests: { cpu: 20m, memory: 32Mi }
+  limits: { memory: 128Mi }
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

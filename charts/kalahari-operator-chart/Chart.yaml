@@ -1,0 +1,10 @@
+apiVersion: v2
+name: kalahari-operator-chart
+description: Kubernetes operator for Kalahari, the AMQP 1.0 and MQTT broker - addresses, users and permissions declared next to each service
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://softwarity.github.io/kalahari-operator/
+sources:
+  - https://github.com/softwarity/kalahari-operator
+keywords: [kalahari, amqp, mqtt, artemis, broker, operator]

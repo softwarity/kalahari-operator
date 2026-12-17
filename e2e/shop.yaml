@@ -1,0 +1,52 @@
+# The platform: what namespace shop may declare.
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariTenancyPolicy
+metadata: { name: shop }
+spec:
+  namespaces: [shop]
+  addresses: ["shop.#"]
+  users: ["shop-*"]
+  grants:
+    - addresses: ["shop.#"]
+      permissions: [send, consume, browse, createNonDurableQueue]
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop }
+---
+# A service's chart: its address, its user, its permissions.
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: events, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.events
+  routing: [multicast]
+  settings:
+    maxDeliveryAttempts: 5
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: orders, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.orders
+  routing: [anycast]
+  queues: [{ name: shop.orders, maxConsumers: 4 }]
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: app, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  username: shop-app
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariPermission
+metadata: { name: app, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  users: [app]
+  rules:
+    - addresses: ["shop.#"]
+      permissions: [send, consume, createNonDurableQueue]

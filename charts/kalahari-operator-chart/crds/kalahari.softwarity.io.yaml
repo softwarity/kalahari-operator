@@ -1,0 +1,990 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kalaharibrokers.kalahari.softwarity.io
+spec:
+  group: kalahari.softwarity.io
+  names:
+    categories:
+    - kalahari
+    kind: KalahariBroker
+    plural: kalaharibrokers
+    shortNames:
+    - kbroker
+    singular: kalaharibroker
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.adminUrl
+      name: Admin
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.instance
+      name: Instance
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KalahariBrokerSpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              A Kalahari broker the operator declares objects in: where its admin API
+              is and how to sign in. `brokerRef` of the other resources names one.
+            properties:
+              adminUrl:
+                description: |-
+                  Its admin API: `https://host:8161` (or `http://` on a trusted
+                  network).
+                type: string
+                x-kubernetes-validations:
+                - message: an http(s) URL
+                  rule: self.startsWith('https://') || self.startsWith('http://')
+              amqpPort:
+                format: uint16
+                maximum: 65535.0
+                minimum: 0.0
+                nullable: true
+                type: integer
+              ca:
+                description: |-
+                  The CA certificate (PEM) the admin API's certificate is checked
+                  against; the system's roots when absent.
+                nullable: true
+                properties:
+                  key:
+                    type: string
+                  name:
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              credentialsSecret:
+                description: |-
+                  A Secret of this namespace with `username` and `password` (Basic),
+                  or `token` (an `[admin] tokens` bearer token). The user needs
+                  `manage` on `#`.
+                type: string
+              host:
+                description: The host clients connect to, written to users' Secrets.
+                nullable: true
+                type: string
+              mqttPort:
+                format: uint16
+                maximum: 65535.0
+                minimum: 0.0
+                nullable: true
+                type: integer
+            required:
+            - adminUrl
+            - credentialsSecret
+            type: object
+          status:
+            description: What every resource reports.
+            nullable: true
+            properties:
+              conditions:
+                description: '`Ready`, `Conflict`, `Error`.'
+                items:
+                  description: Condition contains details for one aspect of the current state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: message is a human readable message indicating details about the transition. This may be an empty string.
+                      type: string
+                    observedGeneration:
+                      description: observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              instance:
+                description: The broker's instance (`id/epoch`), as last seen.
+                nullable: true
+                type: string
+              observedGeneration:
+                description: The generation these conditions describe.
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: KalahariBroker
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kalahariaddresses.kalahari.softwarity.io
+spec:
+  group: kalahari.softwarity.io
+  names:
+    categories:
+    - kalahari
+    kind: KalahariAddress
+    plural: kalahariaddresses
+    shortNames:
+    - kaddr
+    singular: kalahariaddress
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.address
+      name: Address
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KalahariAddressSpec via `CustomResource`
+        properties:
+          spec:
+            description: An address on a Kalahari broker, with its queues and settings.
+            properties:
+              address:
+                description: The address's name on the broker; the resource's name when absent.
+                maxLength: 255
+                minLength: 1
+                nullable: true
+                type: string
+                x-kubernetes-validations:
+                - message: 'a plain address name: no wildcard, no ''::'', no space'
+                  rule: self.matches('^[^#*:\\s]+$')
+              brokerRef:
+                description: |-
+                  The broker a resource is declared in: a `KalahariBroker`, by name, in
+                  this namespace unless another is given.
+                properties:
+                  name:
+                    description: Name of the `KalahariBroker`.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: brokerRef.name is required
+                      rule: self.size() > 0
+                  namespace:
+                    description: Its namespace; the resource's own when absent.
+                    nullable: true
+                    type: string
+                required:
+                - name
+                type: object
+              deletionPolicy:
+                default: DeleteIfEmpty
+                description: Retain, DeleteIfEmpty (default) or Delete.
+                enum:
+                - Retain
+                - DeleteIfEmpty
+                - Delete
+                type: string
+              queues:
+                default: []
+                description: Its queues. An anycast address without any gets one named like it.
+                items:
+                  description: A queue of the address.
+                  properties:
+                    consumersBeforeDispatch:
+                      description: Nothing dispatched until this many consumers are attached…
+                      format: uint32
+                      minimum: 0.0
+                      nullable: true
+                      type: integer
+                    delayBeforeDispatchMs:
+                      description: '…or this long after the first one (ms; -1: no limit).'
+                      format: int64
+                      minimum: -1.0
+                      nullable: true
+                      type: integer
+                    durable:
+                      description: Kept across restarts (default true).
+                      nullable: true
+                      type: boolean
+                    exclusive:
+                      description: One consumer at a time receives; the others stand by.
+                      nullable: true
+                      type: boolean
+                    filter:
+                      description: A JMS selector (or `amqp-sql:` then an AMQP SQL filter).
+                      nullable: true
+                      type: string
+                    lastValueKey:
+                      description: Only the last message for each value of this property is kept.
+                      nullable: true
+                      type: string
+                    maxConsumers:
+                      description: 'Most consumers at once (-1: no limit).'
+                      format: int32
+                      minimum: -1.0
+                      nullable: true
+                      type: integer
+                    name:
+                      description: The queue's name (often the address's, for an anycast queue).
+                      maxLength: 255
+                      minLength: 1
+                      type: string
+                    nonDestructive:
+                      description: Consumers read without removing; each sees every message.
+                      nullable: true
+                      type: boolean
+                    purgeOnNoConsumers:
+                      description: |-
+                        Takes messages only while consumed; emptied when the last consumer
+                        leaves.
+                      nullable: true
+                      type: boolean
+                    ringSize:
+                      description: At most this many messages; a new one pushes the oldest out.
+                      format: uint64
+                      minimum: 1.0
+                      nullable: true
+                      type: integer
+                    routing:
+                      description: One of the address's routing types; its first when absent.
+                      enum:
+                      - anycast
+                      - multicast
+                      - null
+                      nullable: true
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 64
+                type: array
+              routing:
+                description: anycast, multicast, or both.
+                items:
+                  description: A routing type.
+                  enum:
+                  - anycast
+                  - multicast
+                  type: string
+                maxItems: 2
+                minItems: 1
+                type: array
+                x-kubernetes-validations:
+                - message: each routing type once
+                  rule: self.all(r, self.exists_one(o, o == r))
+              settings:
+                description: Settings of the address (`[[address_settings]]` of this address only).
+                nullable: true
+                properties:
+                  addressFullPolicy:
+                    description: 'Past `maxSizeBytes`: PAGE (to disk), BLOCK, FAIL, DROP.'
+                    enum:
+                    - PAGE
+                    - BLOCK
+                    - FAIL
+                    - DROP
+                    - null
+                    nullable: true
+                    type: string
+                  autoCreateDeadLetterResources:
+                    description: A queue `DLQ.<address>` of its own on the dead-letter address.
+                    nullable: true
+                    type: boolean
+                  autoCreateExpiryResources:
+                    description: A queue `EXP.<address>` of its own on the expiry address.
+                    nullable: true
+                    type: boolean
+                  autoCreateQueues:
+                    description: |-
+                      Clients may not create queues on the address (they use the declared
+                      ones).
+                    nullable: true
+                    type: boolean
+                  autoDeleteQueues:
+                    description: What clients created on demand goes once unused.
+                    nullable: true
+                    type: boolean
+                  deadLetterAddress:
+                    description: Where messages go after `maxDeliveryAttempts` failed deliveries.
+                    nullable: true
+                    type: string
+                  defaultExclusiveQueue:
+                    description: Queues created on the address are exclusive.
+                    nullable: true
+                    type: boolean
+                  defaultMaxConsumers:
+                    description: Queues created on the address take at most this many consumers.
+                    format: int32
+                    minimum: -1.0
+                    nullable: true
+                    type: integer
+                  enableIngressTimestamp:
+                    description: Each message gets the time it arrived.
+                    nullable: true
+                    type: boolean
+                  expiryAddress:
+                    description: Where expired messages go.
+                    nullable: true
+                    type: string
+                  expiryDelayMs:
+                    description: |-
+                      A message sent without expiry expires this long after it arrives
+                      (ms; -1: never).
+                    format: int64
+                    minimum: -1.0
+                    nullable: true
+                    type: integer
+                  idCacheSize:
+                    description: 'Duplicate ids the address remembers (0: no duplicate detection).'
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxDeliveryAttempts:
+                    description: 'Failed deliveries before a message is dead-lettered (0: unlimited).'
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxExpiryDelayMs:
+                    format: int64
+                    minimum: -1.0
+                    nullable: true
+                    type: integer
+                  maxRedeliveryDelayMs:
+                    description: Ceiling of that wait (ms).
+                    format: uint64
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxSizeBytes:
+                    description: 'Bytes the address''s queues may hold (-1: no limit).'
+                    format: int64
+                    minimum: -1.0
+                    nullable: true
+                    type: integer
+                  minExpiryDelayMs:
+                    description: 'Bounds of a message''s expiry (ms; -1: none).'
+                    format: int64
+                    minimum: -1.0
+                    nullable: true
+                    type: integer
+                  noExpiry:
+                    description: Messages sent to the address never expire.
+                    nullable: true
+                    type: boolean
+                  redeliveryDelayMs:
+                    description: Wait before a failed message is offered again (ms).
+                    format: uint64
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  redeliveryMultiplier:
+                    description: Each further attempt waits this many times longer.
+                    format: double
+                    minimum: 1.0
+                    nullable: true
+                    type: number
+                type: object
+              shared:
+                default: false
+                description: |-
+                  Several resources (in any namespace) may declare this address
+                  together, each with its own queues, only if each says `shared`.
+                type: boolean
+            required:
+            - brokerRef
+            - routing
+            type: object
+            x-kubernetes-validations:
+            - message: a queue's routing is one of the address's
+              rule: self.queues.all(q, !has(q.routing) || q.routing in self.routing)
+            - message: queue names are unique
+              rule: self.queues.all(q, self.queues.exists_one(o, o.name == q.name))
+            - message: address is immutable
+              rule: '!has(oldSelf.address) || (has(self.address) && self.address == oldSelf.address)'
+            - message: brokerRef is immutable
+              rule: self.brokerRef == oldSelf.brokerRef
+          status:
+            description: What every resource reports.
+            nullable: true
+            properties:
+              address:
+                description: The address declared on the broker.
+                nullable: true
+                type: string
+              conditions:
+                description: '`Ready`, `Conflict`, `Error`.'
+                items:
+                  description: Condition contains details for one aspect of the current state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: message is a human readable message indicating details about the transition. This may be an empty string.
+                      type: string
+                    observedGeneration:
+                      description: observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: The generation these conditions describe.
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: KalahariAddress
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kalahariusers.kalahari.softwarity.io
+spec:
+  group: kalahari.softwarity.io
+  names:
+    categories:
+    - kalahari
+    kind: KalahariUser
+    plural: kalahariusers
+    shortNames:
+    - kuser
+    singular: kalahariuser
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.username
+      name: Username
+      type: string
+    - jsonPath: .status.secretName
+      name: Secret
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KalahariUserSpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              A user of a Kalahari broker. With a password, its credentials are
+              generated and written to a Secret, for the service to mount.
+            properties:
+              authentication:
+                default: Password
+                description: Password (default) or Certificate.
+                enum:
+                - Password
+                - Certificate
+                type: string
+              brokerRef:
+                description: |-
+                  The broker a resource is declared in: a `KalahariBroker`, by name, in
+                  this namespace unless another is given.
+                properties:
+                  name:
+                    description: Name of the `KalahariBroker`.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: brokerRef.name is required
+                      rule: self.size() > 0
+                  namespace:
+                    description: Its namespace; the resource's own when absent.
+                    nullable: true
+                    type: string
+                required:
+                - name
+                type: object
+              certificateSubject:
+                description: The client certificate's subject (RFC 4514), with `Certificate`.
+                nullable: true
+                type: string
+              limits:
+                description: Resource limits of the user.
+                nullable: true
+                properties:
+                  maxConnections:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxLinks:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxMemoryBytes:
+                    format: uint64
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxMessageSize:
+                    format: uint64
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxQueues:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                  maxSessions:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                type: object
+              secretName:
+                description: |-
+                  The Secret written with the credentials; `<name>-kalahari` when
+                  absent.
+                nullable: true
+                type: string
+              username:
+                description: The user's name on the broker; `<namespace>-<name>` when absent.
+                maxLength: 128
+                minLength: 1
+                nullable: true
+                type: string
+                x-kubernetes-validations:
+                - message: letters, digits, '.', '_', '@', '-'; 128 at most
+                  rule: self.matches('^[A-Za-z0-9._@-]{1,128}$')
+            required:
+            - brokerRef
+            type: object
+            x-kubernetes-validations:
+            - message: 'certificateSubject goes with authentication: Certificate, and only with it'
+              rule: 'self.authentication == ''Certificate'' ? has(self.certificateSubject) : !has(self.certificateSubject)'
+            - message: brokerRef is immutable
+              rule: self.brokerRef == oldSelf.brokerRef
+            - message: username is immutable
+              rule: '!has(oldSelf.username) || (has(self.username) && self.username == oldSelf.username)'
+          status:
+            description: What every resource reports.
+            nullable: true
+            properties:
+              conditions:
+                description: '`Ready`, `Conflict`, `Error`.'
+                items:
+                  description: Condition contains details for one aspect of the current state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: message is a human readable message indicating details about the transition. This may be an empty string.
+                      type: string
+                    observedGeneration:
+                      description: observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: The generation these conditions describe.
+                format: int64
+                nullable: true
+                type: integer
+              secretName:
+                nullable: true
+                type: string
+              username:
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: KalahariUser
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kalaharipermissions.kalahari.softwarity.io
+spec:
+  group: kalahari.softwarity.io
+  names:
+    categories:
+    - kalahari
+    kind: KalahariPermission
+    plural: kalaharipermissions
+    shortNames:
+    - kperm
+    singular: kalaharipermission
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KalahariPermissionSpec via `CustomResource`
+        properties:
+          spec:
+            description: Permissions on addresses, for users declared in the same namespace.
+            properties:
+              brokerRef:
+                description: |-
+                  The broker a resource is declared in: a `KalahariBroker`, by name, in
+                  this namespace unless another is given.
+                properties:
+                  name:
+                    description: Name of the `KalahariBroker`.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: brokerRef.name is required
+                      rule: self.size() > 0
+                  namespace:
+                    description: Its namespace; the resource's own when absent.
+                    nullable: true
+                    type: string
+                required:
+                - name
+                type: object
+              rules:
+                items:
+                  description: Permissions on address patterns.
+                  properties:
+                    addresses:
+                      description: 'Address patterns: `.`-separated words, `*` one word, `#` any.'
+                      items:
+                        type: string
+                      maxItems: 32
+                      minItems: 1
+                      type: array
+                    permissions:
+                      items:
+                        description: What a grant allows.
+                        enum:
+                        - send
+                        - consume
+                        - browse
+                        - manage
+                        - createDurableQueue
+                        - deleteDurableQueue
+                        - createNonDurableQueue
+                        - deleteNonDurableQueue
+                        - createAddress
+                        - deleteAddress
+                        type: string
+                      minItems: 1
+                      type: array
+                  required:
+                  - addresses
+                  - permissions
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+              users:
+                description: '`KalahariUser` resources of this namespace, by name.'
+                items:
+                  type: string
+                maxItems: 64
+                minItems: 1
+                type: array
+            required:
+            - brokerRef
+            - rules
+            - users
+            type: object
+            x-kubernetes-validations:
+            - message: brokerRef is immutable
+              rule: self.brokerRef == oldSelf.brokerRef
+          status:
+            description: What every resource reports.
+            nullable: true
+            properties:
+              conditions:
+                description: '`Ready`, `Conflict`, `Error`.'
+                items:
+                  description: Condition contains details for one aspect of the current state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: message is a human readable message indicating details about the transition. This may be an empty string.
+                      type: string
+                    observedGeneration:
+                      description: observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              observedGeneration:
+                description: The generation these conditions describe.
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: KalahariPermission
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: kalaharitenancypolicies.kalahari.softwarity.io
+spec:
+  group: kalahari.softwarity.io
+  names:
+    categories:
+    - kalahari
+    kind: KalahariTenancyPolicy
+    plural: kalaharitenancypolicies
+    shortNames:
+    - ktenancy
+    singular: kalaharitenancypolicy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for KalahariTenancyPolicySpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              Which namespaces may declare which addresses, users and grants, on
+              which brokers. Cluster-scoped: set by the platform's administrators.
+              Resources outside every policy are refused (`Error`, `PolicyRefused`),
+              except in the broker's own namespace.
+            properties:
+              addresses:
+                default: []
+                description: |-
+                  Address patterns a `KalahariAddress` may declare (its address, its
+                  queues, its dead-letter and expiry addresses fall within one).
+                items:
+                  type: string
+                type: array
+              brokers:
+                default: []
+                description: The brokers it applies to; every broker when empty.
+                items:
+                  description: |-
+                    The broker a resource is declared in: a `KalahariBroker`, by name, in
+                    this namespace unless another is given.
+                  properties:
+                    name:
+                      description: Name of the `KalahariBroker`.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: brokerRef.name is required
+                        rule: self.size() > 0
+                    namespace:
+                      description: Its namespace; the resource's own when absent.
+                      nullable: true
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              certificateSubjects:
+                default: []
+                description: Certificate subjects a `KalahariUser` may sign in with; `*` as above.
+                items:
+                  type: string
+                type: array
+              grants:
+                default: []
+                description: What a `KalahariPermission` may grant.
+                items:
+                  description: What a policy lets its namespaces grant.
+                  properties:
+                    addresses:
+                      description: |-
+                        Address patterns the permissions may be granted on (a permission's
+                        pattern must fall within one).
+                      items:
+                        type: string
+                      minItems: 1
+                      type: array
+                    permissions:
+                      items:
+                        description: What a grant allows.
+                        enum:
+                        - send
+                        - consume
+                        - browse
+                        - manage
+                        - createDurableQueue
+                        - deleteDurableQueue
+                        - createNonDurableQueue
+                        - deleteNonDurableQueue
+                        - createAddress
+                        - deleteAddress
+                        type: string
+                      minItems: 1
+                      type: array
+                  required:
+                  - addresses
+                  - permissions
+                  type: object
+                type: array
+              namespaceSelector:
+                description: Namespaces by label.
+                nullable: true
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements. The requirements are ANDed.
+                    items:
+                      description: A label selector requirement is a selector that contains values, a key, and an operator that relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies to.
+                          type: string
+                        operator:
+                          description: operator represents a key's relationship to a set of values. Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: values is an array of string values. If the operator is In or NotIn, the values array must be non-empty. If the operator is Exists or DoesNotExist, the values array must be empty. This array is replaced during a strategic merge patch.
+                          items:
+                            type: string
+                          type: array
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels map is equivalent to an element of matchExpressions, whose key field is "key", the operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+              namespaces:
+                default: []
+                description: Namespace names; `*` matches any run of characters (`shop-*`).
+                items:
+                  type: string
+                type: array
+              users:
+                default: []
+                description: User names a `KalahariUser` may take; `*` matches any run.
+                items:
+                  type: string
+                type: array
+            type: object
+            x-kubernetes-validations:
+            - message: namespaces or namespaceSelector
+              rule: size(self.namespaces) > 0 || has(self.namespaceSelector)
+        required:
+        - spec
+        title: KalahariTenancyPolicy
+        type: object
+    served: true
+    storage: true

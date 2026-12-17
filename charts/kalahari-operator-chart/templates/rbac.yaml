@@ -1,0 +1,67 @@
+# What the operator may do, and nothing more.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kalahari-operator.fullname" . }}
+  labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+rules:
+  # Its own resources: read, finalizers, status.
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalaharibrokers, kalahariaddresses, kalahariusers, kalaharipermissions, kalaharitenancypolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalahariaddresses, kalahariusers, kalaharipermissions]
+    verbs: [patch, update]
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalaharibrokers/status, kalahariaddresses/status, kalahariusers/status, kalaharipermissions/status]
+    verbs: [get, patch, update]
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalahariaddresses/finalizers, kalahariusers/finalizers, kalaharipermissions/finalizers]
+    verbs: [update]
+  # Brokers' credentials (read), users' Secrets (written, owned by their
+  # KalahariUser). No list or watch: Secrets are read by name only.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+  # Namespace labels, for the tenancy policies' namespaceSelector.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+{{- if .Values.cluster.enabled }}
+  # KalahariCluster: the brokers it deploys.
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalahariclusters]
+    verbs: [get, list, watch]
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalahariclusters/status]
+    verbs: [get, patch, update]
+  - apiGroups: [kalahari.softwarity.io]
+    resources: [kalaharibrokers]
+    verbs: [create, patch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, create, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, create, patch]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kalahari-operator.fullname" . }}
+  labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kalahari-operator.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kalahari-operator.serviceAccount" . }}
+    namespace: {{ .Release.Namespace }}

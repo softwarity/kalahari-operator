@@ -42,12 +42,21 @@ fn env_secs(name: &str, default: u64) -> Duration {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    match args.first().map(String::as_str) {
         Some("crds") => {
+            // `--core`: without KalahariCluster; `--cluster`: it alone.
             #[allow(unused_mut)]
-            let mut all = crd::all();
+            let mut all = if flag("--cluster") {
+                Vec::new()
+            } else {
+                crd::all()
+            };
             #[cfg(feature = "cluster")]
-            all.push(<cluster::KalahariCluster as kube::CustomResourceExt>::crd());
+            if !flag("--core") {
+                all.push(<cluster::KalahariCluster as kube::CustomResourceExt>::crd());
+            }
             for c in all {
                 println!("---");
                 print!("{}", serde_norway::to_string(&c)?);
@@ -59,10 +68,14 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("run") | None => {}
-        Some(other) => {
-            anyhow::bail!("unknown command {other}: kalahari-operator [run|crds|--version]")
-        }
+        Some(other) => anyhow::bail!(
+            "unknown command {other}: kalahari-operator [run [--without-cluster] | crds [--core | --cluster] | --version]"
+        ),
     }
+    // KalahariCluster's controller, unless turned off (its CRD and rights
+    // not installed).
+    #[cfg(feature = "cluster")]
+    let with_cluster = !flag("--without-cluster");
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -89,17 +102,23 @@ async fn main() -> anyhow::Result<()> {
         .run(controller::broker::reconcile, retry, ctx.clone());
     #[cfg(feature = "cluster")]
     let clusters = {
-        let c = Controller::new(
-            Api::<cluster::KalahariCluster>::all(client.clone()),
-            cfg.clone(),
-        )
-        .owns(
-            Api::<k8s_openapi::api::apps::v1::StatefulSet>::all(client.clone()),
-            cfg.clone(),
-        )
-        .shutdown_on_signal()
-        .run(cluster::controller::reconcile, retry, ctx.clone());
-        drain(c, "KalahariCluster")
+        let (client, cfg, ctx) = (client.clone(), cfg.clone(), ctx.clone());
+        async move {
+            if !with_cluster {
+                return;
+            }
+            let c = Controller::new(
+                Api::<cluster::KalahariCluster>::all(client.clone()),
+                cfg.clone(),
+            )
+            .owns(
+                Api::<k8s_openapi::api::apps::v1::StatefulSet>::all(client.clone()),
+                cfg.clone(),
+            )
+            .shutdown_on_signal()
+            .run(cluster::controller::reconcile, retry, ctx.clone());
+            drain(c, "KalahariCluster").await
+        }
     };
     #[cfg(not(feature = "cluster"))]
     let clusters = async {};
@@ -111,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
         .reconcile_all_on(rx_u)
         .shutdown_on_signal()
         .run(user::reconcile, retry, ctx.clone());
-    let permissions = Controller::new(Api::<KalahariPermission>::all(client.clone()), cfg)
+    let permissions = Controller::new(Api::<KalahariPermission>::all(client.clone()), cfg.clone())
         .reconcile_all_on(rx_p)
         .shutdown_on_signal()
         .run(permission::reconcile, retry, ctx.clone());

@@ -1,0 +1,24 @@
+# The service: the generated Secret mounted as its environment; it
+# subscribes to shop.events (MQTT topic shop/events), publishes, receives.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: JOB_NAME, namespace: shop }
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: client
+          image: eclipse-mosquitto:2
+          envFrom: [{ secretRef: { name: app-kalahari } }]
+          command: [/bin/sh, -c]
+          args:
+            - |
+              mosquitto_sub -h "$host" -p "$mqttPort" -u "$username" -P "$password" -i sub-$$ -t shop/events -C 1 -W 60 > /tmp/got &
+              sleep 3
+              mosquitto_pub -h "$host" -p "$mqttPort" -u "$username" -P "$password" -t shop/events -q 1 -m "hello from shop"
+              wait
+              cat /tmp/got
+              grep -q "hello from shop" /tmp/got

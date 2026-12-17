@@ -1,0 +1,138 @@
+name: Release
+
+# Publishes a release, and only that: the operator's image
+# (docker.io/softwarity/kalahari-operator, linux/amd64 and linux/arm64,
+# signed) and its Helm chart, an OCI artifact in a repository of its own
+# (docker.io/softwarity/kalahari-operator-chart: chart and image tags would
+# collide in one). Started by a tag vX.Y.Z, or by hand; every run waits for
+# an approval on the `release` environment.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish (X.Y.Z), as in Cargo.toml
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/softwarity/kalahari-operator
+  CHART_REGISTRY: oci://registry-1.docker.io/softwarity
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.v.outputs.value }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          v="${INPUT:-${GITHUB_REF_NAME#v}}"
+          cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "$v" = "$cargo" ] || { echo "::error::version $v, Cargo.toml says $cargo"; exit 1; }
+          echo "value=$v" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Image ${{ matrix.platform }}
+    needs: version
+    environment: release
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_RW }}
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          d="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${d#sha256:}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ env.PAIR }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: Image (manifest list, signed)
+    needs: [version, build]
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_RW }}
+      - name: Tags X.Y.Z and latest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          V: ${{ needs.version.outputs.value }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$V" -t "$IMAGE:latest" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$V"
+      - uses: sigstore/cosign-installer@v4.1.4
+      - name: Sign
+        env:
+          V: ${{ needs.version.outputs.value }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:$V" --format '{{.Manifest.Digest}}')
+          cosign sign --yes --recursive "$IMAGE@$digest"
+
+  chart:
+    name: Helm chart (OCI)
+    needs: [version, image]
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5.1.0
+      - name: Package and push
+        env:
+          V: ${{ needs.version.outputs.value }}
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_RW }}
+        run: |
+          echo "$TOKEN" | helm registry login registry-1.docker.io -u "$USERNAME" --password-stdin
+          helm package charts/kalahari-operator-chart --version "$V" --app-version "$V" -d dist
+          helm push "dist/kalahari-operator-chart-$V.tgz" "$CHART_REGISTRY"

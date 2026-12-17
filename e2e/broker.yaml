@@ -1,0 +1,84 @@
+# A Kalahari broker deployed as any StatefulSet (not by the operator), its
+# data in an emptyDir: deleting the pod loses its state, as a restore or a
+# new volume would. KALAHARI_IMAGE is replaced by run.sh.
+apiVersion: v1
+kind: Namespace
+metadata: { name: messaging }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: kalahari-admin, namespace: messaging }
+stringData: { username: operator, password: e2e-admin-password }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: kalahari, namespace: messaging }
+data:
+  kalahari.toml: |
+    [broker]
+    data_dir = "/var/lib/kalahari"
+
+    [[listeners]]
+    name = "amqp"
+    bind = "0.0.0.0:5672"
+    allow_plain_without_tls = true
+
+    [[listeners]]
+    name = "mqtt"
+    bind = "0.0.0.0:1883"
+    protocol = "mqtt"
+    allow_plain_without_tls = true
+
+    [admin]
+    bind = "0.0.0.0:8161"
+    allow_plain_without_tls = true
+
+    # The administrators (KALAHARI_USER has the role admin).
+    [[security]]
+    match = "#"
+    all = ["admin"]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: kalahari, namespace: messaging }
+spec:
+  serviceName: kalahari
+  replicas: 1
+  selector: { matchLabels: { app: kalahari } }
+  template:
+    metadata: { labels: { app: kalahari } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000 }
+      containers:
+        - name: kalahari
+          image: KALAHARI_IMAGE
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: KALAHARI_USER, valueFrom: { secretKeyRef: { name: kalahari-admin, key: username } } }
+            - { name: KALAHARI_PASSWORD, valueFrom: { secretKeyRef: { name: kalahari-admin, key: password } } }
+          ports: [{ containerPort: 5672 }, { containerPort: 1883 }, { containerPort: 8161 }]
+          readinessProbe: { httpGet: { path: /health, port: 8161 }, periodSeconds: 2 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/kalahari, readOnly: true }
+            - { name: data, mountPath: /var/lib/kalahari }
+      volumes:
+        - { name: config, configMap: { name: kalahari } }
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kalahari, namespace: messaging }
+spec:
+  selector: { app: kalahari }
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: mqtt, port: 1883 }
+    - { name: admin, port: 8161 }
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariBroker
+metadata: { name: kalahari, namespace: messaging }
+spec:
+  adminUrl: http://kalahari.messaging.svc:8161
+  credentialsSecret: kalahari-admin
+  host: kalahari.messaging.svc

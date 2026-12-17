@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kalahari-operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+spec:
+  # One replica: two would declare the same objects twice over.
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "kalahari-operator.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "kalahari-operator.selector" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "kalahari-operator.serviceAccount" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: operator
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if not .Values.cluster.enabled }}
+          args: [run, --without-cluster]
+          {{- end }}
+          env:
+            - { name: RUST_LOG, value: {{ .Values.logLevel | quote }} }
+            - { name: KALAHARI_RESYNC_SECONDS, value: {{ .Values.resyncSeconds | quote }} }
+            {{- with .Values.cluster.defaultImage }}
+            - { name: KALAHARI_DEFAULT_IMAGE, value: {{ . | quote }} }
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
