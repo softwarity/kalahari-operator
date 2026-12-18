@@ -113,8 +113,8 @@ CA bundle (`ca.crt`) to verify the broker with.
 In a Kalahari cluster of several nodes, `Ready` means the node that answered
 the operator accepted the object; the other nodes apply it asynchronously,
 shortly after, and a client connected to one of them may be refused until
-then (it succeeds on reconnecting). See
-[declared objects across nodes](https://softwarity.github.io/kalahari-operator/cluster#consistency).
+then (it succeeds on reconnecting): the documentation's Deployed brokers
+page, Declared objects across nodes.
 
 The broker must be a Kalahari release whose admin API has declared objects
 (`/api/v1/declared`).
