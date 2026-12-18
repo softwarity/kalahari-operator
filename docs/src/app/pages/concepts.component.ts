@@ -40,8 +40,10 @@ import type { Row } from './table';
         everything again; it also does so periodically.</li>
       <li><strong>No silent loss.</strong> An address whose queues hold messages is not deleted unless its
         resource says so (<a routerLink="/deletion">deletion</a>).</li>
-      <li><strong>Tenancy.</strong> A namespace declares only what a cluster-wide policy allows it
-        (<a routerLink="/tenancy">tenancy</a>).</li>
+      <li><strong>Tenancy.</strong> Besides the broker's own namespace, a namespace declares only if
+        the broker's <code>tenancy.allowedNamespaces</code> names it (<code>["*"]</code>: every
+        namespace), or what a cluster-wide policy allows it (<a routerLink="/tenancy">tenancy</a>).
+        The broker's own configuration file is not subject to it, and wins on a conflict.</li>
       <li><strong>One claimant.</strong> Two resources claiming the same address or user name: the older
         keeps it, the other reports <code>Conflict</code>. An address may be shared only if every
         resource declaring it says <code>shared: true</code>.</li>

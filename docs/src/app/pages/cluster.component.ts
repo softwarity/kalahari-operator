@@ -163,6 +163,7 @@ spec:
     ['service', 'ClusterIP', 'type, annotations.'],
     ['resources, nodeSelector, tolerations, affinity, podAnnotations', '', 'The pods\u2019.'],
     ['paused', 'false', 'The operator changes nothing of the deployment.'],
+    ['tenancy.allowedNamespaces', '', 'Namespaces that declare in it without a tenancy policy; written to its KalahariBroker.'],
   ];
 
   protected readonly listeners: Row[] = [

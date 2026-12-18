@@ -39,8 +39,8 @@ the lease at once.
 
 ## Use
 
-The platform team points the operator at a broker, and says what a
-namespace may declare:
+The platform team points the operator at a broker, and says which
+namespaces may declare in it (see Tenancy below):
 
 ```yaml
 apiVersion: kalahari.softwarity.io/v1alpha1
@@ -54,6 +54,8 @@ spec:
   amqpPort: 5671
   mqttPort: 8883
   clientTls: {}                               # users' Secrets: amqps/mqtts URLs, ca.crt
+  tenancy:
+    allowedNamespaces: ["team-*"]             # these declare anything, no policy needed
 ---
 apiVersion: kalahari.softwarity.io/v1alpha1
 kind: KalahariTenancyPolicy
@@ -115,6 +117,72 @@ the operator accepted the object; the other nodes apply it asynchronously,
 shortly after, and a client connected to one of them may be refused until
 then (it succeeds on reconnecting): the documentation's Deployed brokers
 page, Declared objects across nodes.
+
+### Tenancy
+
+**A resource is declared if it is in the broker's own namespace, in a
+namespace the broker's `tenancy.allowedNamespaces` names, or within a
+`KalahariTenancyPolicy` of its namespace; anything else is refused**
+(`Error`, reason `PolicyRefused`) and nothing of it reaches the broker.
+
+Who declares what, and where:
+
+| What | Where | Who | Declares |
+|---|---|---|---|
+| Operator chart | its release namespace (`kalahari-system`) | cluster administrators | The operator and the CRDs. No tenancy rule: it opens no namespace. |
+| `KalahariBroker` | the broker's namespace (`messaging`) | platform team | The broker, and `spec.tenancy.allowedNamespaces`: the namespaces allowed everything in it. |
+| `KalahariTenancyPolicy` | cluster-scoped | platform team | Optional: what a namespace the broker does not name may declare (addresses, user names, certificate subjects, grants). |
+| `KalahariAddress`, `KalahariUser`, `KalahariPermission` | each service's namespace | each service's chart | What the service uses; `brokerRef` names the broker. |
+| `kalahari.toml` | the broker's ConfigMap, or a `KalahariCluster`'s `config` | platform team | The broker's base configuration. Not subject to tenancy; it wins on a conflict. |
+
+What is allowed, case by case:
+
+| The platform team configured | The broker's namespace | Any other namespace |
+|---|---|---|
+| Nothing: no `allowedNamespaces`, no policy (the default) | everything | refused (`PolicyRefused`) |
+| `allowedNamespaces: ["*"]` (a trusted cluster) | everything | everything |
+| `allowedNamespaces: [shop, "team-*"]` | everything | `shop`, `team-a`…: everything; the others refused, unless a policy allows them |
+| A `KalahariTenancyPolicy` for `billing` | everything | `billing`: what the policy allows; the others refused, unless named by `allowedNamespaces` |
+
+`allowedNamespaces` and policies add up: a policy only opens, it never
+restricts a namespace the broker names. Names are globs (`*` matches any run
+of characters). A `KalahariCluster` takes the same `spec.tenancy` and writes
+it to its `KalahariBroker`.
+
+| Your cluster | Configure |
+|---|---|
+| A development cluster, or a single team | `allowedNamespaces: ["*"]` |
+| Several teams that trust each other | `allowedNamespaces`: their namespaces, or a prefix (`"team-*"`) |
+| Teams that must be kept apart | not in `allowedNamespaces`; a `KalahariTenancyPolicy` each |
+
+A policy or `allowedNamespaces` changed: every resource is checked again
+within seconds; what is no longer allowed reports `PolicyRefused`, and what
+the broker already holds of it stays until the resource is deleted.
+
+What a refusal looks like for the service's developer:
+
+```console
+$ kubectl -n billing get kalahariaddress
+NAME       ADDRESS            READY   REASON          AGE
+invoices   billing.invoices   False   PolicyRefused   2m
+$ kubectl -n billing get kalahariaddress invoices -o jsonpath='{.status.conditions[?(@.type=="Error")].message}'
+billing.invoices is outside the addresses the tenancy policies allow this namespace
+```
+
+A refused `KalahariUser` gets no Secret: a pod reading its credentials from it
+stays in `CreateContainerConfigError` (`secret "api-kalahari" not found`).
+The fix is the platform team's: add the namespace to the broker's
+`allowedNamespaces`, or a policy that allows it; or the developer picks what
+the namespace's policy covers. Once allowed, the resource is declared within
+seconds, nothing to re-apply.
+
+The broker's own `kalahari.toml` keeps working: it is the broker's base
+configuration and tenancy does not apply to it. On a conflict the file wins:
+a resource declaring an address, queue, address settings, user or
+certificate subject the file declares is refused by the broker (`409`), the
+file's object stays untouched, and the resource reports `Conflict` (`Ready`
+`False`, reason `Conflict`) with the broker's reason, such as `address
+shop.orders is declared in the configuration file`.
 
 The broker must be a Kalahari release whose admin API has declared objects
 (`/api/v1/declared`).

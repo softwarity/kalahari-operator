@@ -127,7 +127,9 @@ spec:
   amqpPort: 5671
   mqttPort: 8883
   clientTls: {}                             # TLS listeners: users' Secrets get ca (above) as ca.crt
-  # clientTls: { ca: { name: listeners-ca, key: ca.crt } }   # when their CA is another`;
+  # clientTls: { ca: { name: listeners-ca, key: ca.crt } }   # when their CA is another
+  tenancy:
+    allowedNamespaces: ["*"]                # namespaces that declare without a policy (Tenancy page)`;
 
   protected readonly leader = `helm upgrade kalahari-operator oci://registry-1.docker.io/softwarity/kalahari-operator-chart \\
   --namespace kalahari-system --reuse-values --set replicas=2
