@@ -41,6 +41,29 @@ import { CodeComponent } from '../code/code.component';
 
     <app-code lang="bash" [code]="status" />
 
+    <h3>A divert</h3>
+
+    <p>
+      Invoices published to <code>shop.inbound</code> move to <code>shop.invoices</code>; every other
+      message stays. A <code>KalahariDivert</code> copies (or, <code>exclusive</code>, moves) what reaches
+      <code>address</code> to <code>forwardingAddress</code>, the messages its <code>filter</code> (a JMS
+      selector) matches. It is declared on the broker as the divert <code>&lt;namespace&gt;.&lt;name&gt;</code>
+      (here <code>shop.invoices</code>), removed with the resource. Both addresses must be within what the
+      namespace may declare (<a href="tenancy">tenancy</a>).
+    </p>
+
+    <app-code lang="yaml" [code]="divert" />
+
+    <table>
+      <thead><tr><th>Condition</th><th>When</th></tr></thead>
+      <tbody>
+        <tr><td><code>Ready</code></td><td>The broker applies the divert.</td></tr>
+        <tr><td><code>Conflict</code></td><td>The broker's file declares a divert of that name.</td></tr>
+        <tr><td><code>Error</code> <code>PolicyRefused</code></td><td>One of its two addresses is outside the namespace's.</td></tr>
+        <tr><td><code>Error</code> <code>BrokerRefused</code></td><td>The broker refused it, with why (a filter that does not parse, say).</td></tr>
+      </tbody>
+    </table>
+
     <div class="callout">
       <strong>The broker never sees the password twice.</strong> The operator sends it once per
       declaration; the broker keeps only SCRAM verifiers and keeps them while the password is the same.
@@ -104,6 +127,19 @@ spec:
           envFrom:
             - secretRef: { name: {{ .Release.Name }}-kalahari }
           # The service reads username, password, host, amqpPort (or amqpUrl).`;
+
+  protected readonly divert = `apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariDivert
+metadata:
+  name: invoices
+spec:
+  brokerRef:
+    name: {{ .Values.kalahari.broker.name }}
+    namespace: {{ .Values.kalahari.broker.namespace }}
+  address: shop.inbound
+  forwardingAddress: shop.invoices
+  exclusive: true                  # moved; false (default): copied
+  filter: "kind = 'invoice'"       # optional: only what it matches`;
 
   protected readonly values = `kalahari:
   broker: { name: kalahari, namespace: messaging }`;

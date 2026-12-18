@@ -19,6 +19,12 @@
   clients verify the broker with.
 - `KalahariPermission`: `send`, `consume`, `browse`, `manage` and the queue
   and address permissions on address patterns, for users of the namespace.
+- `KalahariDivert`: a divert on its broker (`address`,
+  `forwardingAddress`, `exclusive`, a selector `filter`), named
+  `<namespace>.<name>`, removed with the resource. A namespace declares
+  one only if it may declare both addresses (`PolicyRefused` otherwise);
+  a divert of that name in the broker's file is a `Conflict`. Needs a
+  broker with declared diverts (`/api/v1/declared/diverts`).
 - `KalahariTenancyPolicy` (cluster-scoped): which namespaces may declare
   which address patterns, user names, certificate subjects and grants;
   anything outside is refused (`Error`, `PolicyRefused`).

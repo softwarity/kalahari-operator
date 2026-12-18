@@ -273,6 +273,70 @@ impl KalahariAddress {
 }
 
 // ---------------------------------------------------------------------------
+// KalahariDivert
+
+/// A divert on a Kalahari broker: what is sent to `address` is copied (or,
+/// `exclusive`, moved) to `forwardingAddress`, if it matches `filter`.
+#[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, KubeSchema)]
+#[kube(
+    group = "kalahari.softwarity.io",
+    version = "v1alpha1",
+    kind = "KalahariDivert",
+    namespaced,
+    status = "KalahariDivertStatus",
+    shortname = "kdiv",
+    category = "kalahari",
+    printcolumn = r#"{"name":"Address","type":"string","jsonPath":".spec.address"}"#,
+    printcolumn = r#"{"name":"Forwarding","type":"string","jsonPath":".spec.forwardingAddress"}"#,
+    printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
+    printcolumn = r#"{"name":"Reason","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].reason"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[serde(rename_all = "camelCase")]
+#[x_kube(validation = kube::core::Rule::new("self.address != self.forwardingAddress").message("forwardingAddress is another address than address"))]
+#[x_kube(validation = kube::core::Rule::new("self.brokerRef == oldSelf.brokerRef").message("brokerRef is immutable"))]
+pub struct KalahariDivertSpec {
+    pub broker_ref: BrokerRef,
+    /// The address whose messages are diverted.
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(validation = kube::core::Rule::new("self.matches('^[^#*:\\\\s]+$')").message("a plain address name: no wildcard, no '::', no space"))]
+    pub address: String,
+    /// Where the copy goes.
+    #[schemars(length(min = 1, max = 255))]
+    #[x_kube(validation = kube::core::Rule::new("self.matches('^[^#*:\\\\s]+$')").message("a plain address name: no wildcard, no '::', no space"))]
+    pub forwarding_address: String,
+    /// The message goes to `forwardingAddress` only (moved), rather than
+    /// copied there.
+    #[serde(default)]
+    pub exclusive: bool,
+    /// A JMS selector: only the messages it matches are diverted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub filter: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct KalahariDivertStatus {
+    #[serde(flatten)]
+    pub common: CommonStatus,
+    /// The divert's name on the broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divert: Option<String>,
+}
+
+impl KalahariDivert {
+    /// The divert's name on the broker: `<namespace>.<name>`.
+    pub fn divert(&self) -> String {
+        format!(
+            "{}.{}",
+            self.metadata.namespace.as_deref().unwrap_or_default(),
+            self.metadata.name.as_deref().unwrap_or_default()
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // KalahariUser
 
 /// How the user signs in.
@@ -628,6 +692,7 @@ pub fn all()
         KalahariAddress::crd(),
         KalahariUser::crd(),
         KalahariPermission::crd(),
+        KalahariDivert::crd(),
         KalahariTenancyPolicy::crd(),
     ]
 }

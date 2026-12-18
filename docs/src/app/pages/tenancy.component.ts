@@ -228,7 +228,7 @@ export class TenancyComponent {
     ['Operator chart', 'its release namespace (kalahari-system)', 'cluster administrators', 'The operator and the CRDs. No tenancy rule: it opens no namespace.'],
     ['KalahariBroker', 'the broker\u2019s namespace (messaging)', 'platform team', 'The broker the operator declares in, and spec.tenancy.allowedNamespaces: the namespaces allowed everything in it.'],
     ['KalahariTenancyPolicy', 'cluster-scoped', 'platform team', 'Optional: what a namespace the broker does not name may declare (addresses, user names, certificate subjects, grants).'],
-    ['KalahariAddress, KalahariUser, KalahariPermission', 'each service\u2019s namespace', 'each service\u2019s chart', 'What the service uses; brokerRef names the broker.'],
+    ['KalahariAddress, KalahariUser, KalahariPermission, KalahariDivert', 'each service\u2019s namespace', 'each service\u2019s chart', 'What the service uses; brokerRef names the broker.'],
     ['kalahari.toml', 'the broker\u2019s ConfigMap, or a KalahariCluster\u2019s config', 'platform team', 'The broker\u2019s base configuration. Not subject to tenancy; it wins on a conflict.'],
   ];
 
@@ -302,7 +302,7 @@ spec:
     ['namespaces', 'Namespaces by name; * matches any run of characters.'],
     ['namespaceSelector', 'Namespaces by label (matchLabels, matchExpressions).'],
     ['brokers', 'The KalahariBrokers it applies to; all when empty.'],
-    ['addresses', 'Address patterns a KalahariAddress may declare.'],
+    ['addresses', 'Address patterns a KalahariAddress, or a KalahariDivert (both its addresses), may declare.'],
     ['users', 'User names a KalahariUser may take (* globs).'],
     ['certificateSubjects', 'Certificate subjects a KalahariUser may sign in with (* globs).'],
     ['grants', 'Permissions a KalahariPermission may grant, and on which address patterns.'],
@@ -312,6 +312,7 @@ spec:
     ['KalahariAddress', 'Its address, each of its queues, its deadLetterAddress and expiryAddress: in addresses.'],
     ['KalahariUser', 'Its username in users; its certificateSubject in certificateSubjects.'],
     ['KalahariPermission', 'Each permission on each pattern: in a grants rule with that permission.'],
+    ['KalahariDivert', 'Its address and its forwardingAddress, both: in addresses (of one policy or two).'],
   ];
 
   protected readonly patterns: Row[] = [
@@ -353,6 +354,7 @@ status:
     ['KalahariUser', 'user name <name> is outside the users the tenancy policies allow this namespace'],
     ['KalahariUser (certificate)', 'certificate subject <subject> is outside those the tenancy policies allow this namespace'],
     ['KalahariPermission', '<Permission> on <pattern> is outside what the tenancy policies let this namespace grant'],
+    ['KalahariDivert', '<address> is outside the addresses the tenancy policies allow this namespace (the first of its two refused)'],
   ];
 
   protected readonly refusedPod = `$ kubectl -n billing get pods

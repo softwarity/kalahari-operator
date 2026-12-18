@@ -84,6 +84,7 @@ export class ConceptsComponent {
     ['KalahariAddress', 'namespace', 'An address with its queues and settings, and what happens to it on deletion.'],
     ['KalahariUser', 'namespace', 'A user: a generated password in a Secret, or a client certificate subject; its limits.'],
     ['KalahariPermission', 'namespace', 'send, consume, browse, manage\u2026 on address patterns, for users of the namespace.'],
+    ['KalahariDivert', 'namespace', 'A copy, or a move, of the messages of one address to another, filtered by a selector.'],
     ['KalahariTenancyPolicy', 'cluster', 'Which namespaces may declare which addresses, users and grants.'],
   ];
 

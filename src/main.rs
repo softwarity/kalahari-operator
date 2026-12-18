@@ -1,5 +1,5 @@
 //! The Kalahari operator: `KalahariCluster`, `KalahariAddress`,
-//! `KalahariUser`, `KalahariPermission` and `KalahariTenancyPolicy`
+//! `KalahariUser`, `KalahariPermission`, `KalahariDivert` and `KalahariTenancyPolicy`
 //! (`kalahari.softwarity.io/v1alpha1`).
 //!
 //! ```text
@@ -26,8 +26,8 @@ use std::time::Duration;
 use kube::runtime::{Controller, watcher};
 use kube::{Api, Client};
 
-use controller::{Ctx, address, drain, permission, resync, retry, user};
-use crd::{KalahariAddress, KalahariBroker, KalahariPermission, KalahariUser};
+use controller::{Ctx, address, divert, drain, permission, resync, retry, user};
+use crd::{KalahariAddress, KalahariBroker, KalahariDivert, KalahariPermission, KalahariUser};
 
 /// The broker's image when a `KalahariCluster` names none: the release
 /// this operator is built with.
@@ -120,7 +120,8 @@ async fn main() -> anyhow::Result<()> {
     let (tx_a, rx_a) = futures::channel::mpsc::channel::<()>(1);
     let (tx_u, rx_u) = futures::channel::mpsc::channel::<()>(1);
     let (tx_p, rx_p) = futures::channel::mpsc::channel::<()>(1);
-    tokio::spawn(resync::run(ctx.clone(), vec![tx_a, tx_u, tx_p]));
+    let (tx_d, rx_d) = futures::channel::mpsc::channel::<()>(1);
+    tokio::spawn(resync::run(ctx.clone(), vec![tx_a, tx_u, tx_p, tx_d]));
     let cfg = watcher::Config::default();
     let brokers = Controller::new(Api::<KalahariBroker>::all(client.clone()), cfg.clone())
         .shutdown_on_signal()
@@ -159,6 +160,10 @@ async fn main() -> anyhow::Result<()> {
         .reconcile_all_on(rx_p)
         .shutdown_on_signal()
         .run(permission::reconcile, retry, ctx.clone());
+    let diverts = Controller::new(Api::<KalahariDivert>::all(client.clone()), cfg.clone())
+        .reconcile_all_on(rx_d)
+        .shutdown_on_signal()
+        .run(divert::reconcile, retry, ctx.clone());
     let run = async {
         tokio::join!(
             clusters,
@@ -166,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
             drain(addresses, "KalahariAddress"),
             drain(users, "KalahariUser"),
             drain(permissions, "KalahariPermission"),
+            drain(diverts, "KalahariDivert"),
         )
     };
     match &elector {

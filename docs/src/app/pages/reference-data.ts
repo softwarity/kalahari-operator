@@ -666,6 +666,74 @@ export const CRDS: Crd[] = [
     ]
   },
   {
+    "kind": "KalahariDivert",
+    "scope": "Namespaced",
+    "short": "kdiv",
+    "description": "Auto-generated derived type for KalahariDivertSpec via `CustomResource`",
+    "rules": [
+      "forwardingAddress is another address than address",
+      "brokerRef is immutable"
+    ],
+    "fields": [
+      [
+        "spec.address",
+        "string",
+        "yes",
+        "",
+        "The address whose messages are diverted.",
+        "length ≥ 1; length ≤ 255; a plain address name: no wildcard, no '::', no space"
+      ],
+      [
+        "spec.brokerRef",
+        "object",
+        "yes",
+        "",
+        "The broker a resource is declared in: a `KalahariBroker`, by name, in this namespace unless another is given.",
+        ""
+      ],
+      [
+        "spec.brokerRef.name",
+        "string",
+        "yes",
+        "",
+        "Name of the `KalahariBroker`.",
+        "brokerRef.name is required"
+      ],
+      [
+        "spec.brokerRef.namespace",
+        "string",
+        "",
+        "",
+        "Its namespace; the resource's own when absent.",
+        ""
+      ],
+      [
+        "spec.exclusive",
+        "boolean",
+        "",
+        "false",
+        "The message goes to `forwardingAddress` only (moved), rather than copied there.",
+        ""
+      ],
+      [
+        "spec.filter",
+        "string",
+        "",
+        "",
+        "A JMS selector: only the messages it matches are diverted.",
+        "length ≥ 1"
+      ],
+      [
+        "spec.forwardingAddress",
+        "string",
+        "yes",
+        "",
+        "Where the copy goes.",
+        "length ≥ 1; length ≤ 255; a plain address name: no wildcard, no '::', no space"
+      ]
+    ]
+  },
+  {
     "kind": "KalahariTenancyPolicy",
     "scope": "Cluster",
     "short": "ktenancy",

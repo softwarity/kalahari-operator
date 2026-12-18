@@ -13,7 +13,7 @@ T=180s
 step() { printf '\n=== %s\n' "$*"; }
 fail() { echo "FAILED: $*" >&2; diagnose; exit 1; }
 diagnose() {
-  kubectl get kalaharibrokers,kalahariaddresses,kalahariusers,kalaharipermissions -A -o wide || true
+  kubectl get kalaharibrokers,kalahariaddresses,kalahariusers,kalaharipermissions,kalaharidiverts -A -o wide || true
   kubectl -n messaging logs kalahari-0 --tail=30 || true
   kubectl -n kalahari-system logs -l app.kubernetes.io/name=kalahari-operator --tail=80 --prefix || true
 }
@@ -84,6 +84,44 @@ declared | grep -q '"max_consumers":4' || fail "its queue's maxConsumers not on 
 
 step "send and receive with the generated user"
 client send-receive-1
+
+step "a divert: what reaches shop.events is copied to shop.audit; one outside the namespace's addresses is refused"
+kubectl apply -f - <<'YAML'
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: audit, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.audit
+  routing: [anycast]
+  deletionPolicy: Delete
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariDivert
+metadata: { name: copy-events, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.events
+  forwardingAddress: shop.audit
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariDivert
+metadata: { name: leak, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.events
+  forwardingAddress: billing.audit
+YAML
+for r in kalahariaddress/audit kalaharidivert/copy-events; do cond "$r" shop Ready; done
+cond kalaharidivert/leak shop Error PolicyRefused
+declared | grep -q '"name":"shop.copy-events"' || fail "the divert is not on the broker"
+declared | grep -q '"name":"shop.leak"' && fail "a refused divert reached the broker"
+client send-receive-divert
+audited() { admin /api/v1/queues/shop.audit | grep -q '"messages":[1-9]'; }
+for _ in $(seq 1 15); do audited && break; sleep 2; done
+audited || fail "the divert copied nothing to shop.audit: $(admin /api/v1/queues/shop.audit)"
+echo "ok: a message to shop.events copied to shop.audit; billing.audit refused"
+kubectl -n shop delete kalaharidivert leak --wait --timeout=$T
 
 step "a user of the TLS KalahariBroker: its Secret, and a client connecting with it"
 kubectl apply -f - <<'YAML'
@@ -260,7 +298,7 @@ before=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 kubectl -n messaging delete pod kalahari-0 --wait
 kubectl -n messaging rollout status statefulset/kalahari --timeout=$T
 back() { local d; d=$(declared 2>/dev/null) || return 1
-  for n in shop-app shop-tls shop.orders shop.events shop.app.0.0; do
+  for n in shop-app shop-tls shop.orders shop.events shop.app.0.0 shop.copy-events; do
     echo "$d" | grep -q "\"name\":\"$n\"" || return 1; done; }
 for i in $(seq 1 60); do back && break; sleep 2; done
 back || fail "not everything declared again after the broker's loss: $(declared)"
@@ -279,9 +317,10 @@ echo "ok: $l leads"
 step "delete: the resources go, and so do their objects on the broker"
 kubectl -n shop delete kalahariaddress events-again outside --wait --timeout=$T
 kubectl -n rogue delete kalahariaddress steal --wait --timeout=$T
+kubectl -n shop delete kalaharidivert copy-events --wait --timeout=$T
 kubectl -n shop delete kalaharipermission app tls-app --wait --timeout=$T
 kubectl -n shop delete kalahariuser app tls-app --wait --timeout=$T
-kubectl -n shop delete kalahariaddress events orders --wait --timeout=$T
+kubectl -n shop delete kalahariaddress events orders audit --wait --timeout=$T
 out=$(declared)
 echo "$out" | grep -q '"owner"' && fail "objects left on the broker: $out"
 for u in app tls-app; do kubectl -n shop get secret $u-kalahari >/dev/null 2>&1 && {

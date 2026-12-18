@@ -7,16 +7,16 @@ metadata:
 rules:
   # Its own resources: read, finalizers, status.
   - apiGroups: [kalahari.softwarity.io]
-    resources: [kalaharibrokers, kalahariaddresses, kalahariusers, kalaharipermissions, kalaharitenancypolicies]
+    resources: [kalaharibrokers, kalahariaddresses, kalahariusers, kalaharipermissions, kalaharidiverts, kalaharitenancypolicies]
     verbs: [get, list, watch]
   - apiGroups: [kalahari.softwarity.io]
-    resources: [kalahariaddresses, kalahariusers, kalaharipermissions]
+    resources: [kalahariaddresses, kalahariusers, kalaharipermissions, kalaharidiverts]
     verbs: [patch, update]
   - apiGroups: [kalahari.softwarity.io]
-    resources: [kalaharibrokers/status, kalahariaddresses/status, kalahariusers/status, kalaharipermissions/status]
+    resources: [kalaharibrokers/status, kalahariaddresses/status, kalahariusers/status, kalaharipermissions/status, kalaharidiverts/status]
     verbs: [get, patch, update]
   - apiGroups: [kalahari.softwarity.io]
-    resources: [kalahariaddresses/finalizers, kalahariusers/finalizers, kalaharipermissions/finalizers]
+    resources: [kalahariaddresses/finalizers, kalahariusers/finalizers, kalaharipermissions/finalizers, kalaharidiverts/finalizers]
     verbs: [update]
   # Brokers' credentials (read), users' Secrets (written, owned by their
   # KalahariUser; deleted only when owned by one whose user is in

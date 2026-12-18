@@ -13,7 +13,8 @@ use super::Ctx;
 use crate::admin::{Admin, AdminError};
 use crate::broker;
 use crate::crd::{
-    KalahariAddress, KalahariBroker, KalahariPermission, KalahariTenancyPolicy, KalahariUser,
+    KalahariAddress, KalahariBroker, KalahariDivert, KalahariPermission, KalahariTenancyPolicy,
+    KalahariUser,
 };
 
 /// How often each broker's instance is read.
@@ -139,6 +140,11 @@ async fn exists(ctx: &Ctx, ns: &str, kind: &str, name: &str, uid: &str) -> Optio
             .await
             .ok()?
             .and_then(|o| o.uid()),
+        "KalahariDivert" => Api::<KalahariDivert>::namespaced(c, ns)
+            .get_opt(name)
+            .await
+            .ok()?
+            .and_then(|o| o.uid()),
         _ => return None,
     };
     Some(found.as_deref() == Some(uid))
@@ -154,6 +160,7 @@ async fn orphans(ctx: &Ctx, admin: &Admin) {
         ("addresses", "addresses"),
         ("users", "users"),
         ("grants", "grants"),
+        ("diverts", "diverts"),
     ] {
         for o in all
             .get(list)

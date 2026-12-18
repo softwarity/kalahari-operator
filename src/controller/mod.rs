@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod broker;
+pub mod divert;
 pub mod permission;
 pub mod resync;
 pub mod user;

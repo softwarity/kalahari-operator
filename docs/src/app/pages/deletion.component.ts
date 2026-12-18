@@ -63,6 +63,7 @@ export class DeletionComponent {
     ['KalahariAddress', 'As its deletionPolicy says (below).'],
     ['KalahariUser', 'The user is removed from the broker; its Secret goes with it (owner reference).'],
     ['KalahariPermission', 'Its grants are removed.'],
+    ['KalahariDivert', 'The divert is removed; the messages already copied stay where they went.'],
     ['KalahariTenancyPolicy', 'Nothing is removed; resources it allowed are refused from then on (the broker keeps what they declared until they are deleted).'],
   ];
 

@@ -108,6 +108,22 @@ Each resource reports `Ready`, `Conflict` (another resource, or the broker's
 own file, holds it) and `Error` (`PolicyRefused`, `BrokerNotFound`,
 `BrokerUnreachable`…).
 
+A `KalahariDivert` copies (or, `exclusive`, moves) what reaches one address
+to another, the messages its `filter` selector matches; a namespace declares
+one only if it may declare both addresses:
+
+```yaml
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariDivert
+metadata: { name: invoices, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: shop.inbound
+  forwardingAddress: shop.invoices
+  exclusive: true
+  filter: "kind = 'invoice'"
+```
+
 The user's Secret holds `username`, `password`, `host`, the ports and the
 URLs; with the broker's `clientTls`, `amqps://` and `mqtts://` URLs and the
 CA bundle (`ca.crt`) to verify the broker with.
@@ -132,7 +148,7 @@ Who declares what, and where:
 | Operator chart | its release namespace (`kalahari-system`) | cluster administrators | The operator and the CRDs. No tenancy rule: it opens no namespace. |
 | `KalahariBroker` | the broker's namespace (`messaging`) | platform team | The broker, and `spec.tenancy.allowedNamespaces`: the namespaces allowed everything in it. |
 | `KalahariTenancyPolicy` | cluster-scoped | platform team | Optional: what a namespace the broker does not name may declare (addresses, user names, certificate subjects, grants). |
-| `KalahariAddress`, `KalahariUser`, `KalahariPermission` | each service's namespace | each service's chart | What the service uses; `brokerRef` names the broker. |
+| `KalahariAddress`, `KalahariUser`, `KalahariPermission`, `KalahariDivert` | each service's namespace | each service's chart | What the service uses; `brokerRef` names the broker. |
 | `kalahari.toml` | the broker's ConfigMap, or a `KalahariCluster`'s `config` | platform team | The broker's base configuration. Not subject to tenancy; it wins on a conflict. |
 
 What is allowed, case by case:
