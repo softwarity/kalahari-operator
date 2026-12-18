@@ -1,0 +1,2 @@
+# Values files of the chart's own tests (helm lint / helm template in CI).
+ci/

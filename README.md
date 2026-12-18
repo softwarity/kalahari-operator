@@ -37,6 +37,22 @@ leader with a `coordination.k8s.io` Lease, and only the leader reconciles; a
 leader that dies is replaced within about 15 seconds, one that stops releases
 the lease at once.
 
+### The broker
+
+Kalahari itself has its own chart, `kalahari-chart` ([charts/kalahari-chart](charts/kalahari-chart)):
+one broker, its `kalahari.toml` in a ConfigMap reloaded without a restart
+(`configToml`, raw TOML through `tpl`), its secrets in Kubernetes Secrets
+mounted as files and read through the TOML's `*_file` fields, TLS, a
+persistent volume, probes, an optional `ServiceMonitor`. With
+`operator.enabled` it also creates the operator's user and Secret and a
+`KalahariBroker` for this broker: install the operator's chart first (it
+brings the CRDs).
+
+```sh
+helm install kalahari oci://registry-1.docker.io/softwarity/kalahari-chart \
+  --namespace messaging --create-namespace --set operator.enabled=true
+```
+
 ## Use
 
 The platform team points the operator at a broker, and says which

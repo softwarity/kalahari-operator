@@ -78,7 +78,9 @@ import type { Row } from './table';
     </p>
 
     <p>
-      Run Kalahari as any StatefulSet (see Kalahari's
+      Install Kalahari with its own chart, which can create this Secret and the
+      <code>KalahariBroker</code> for you (<a routerLink="/broker-chart">the broker's chart</a>, installed
+      after this one), run it as any StatefulSet (see Kalahari's
       <a href="https://softwarity.github.io/kalahari/" target="_blank" rel="noopener">documentation</a>),
       or let the operator deploy it: <a routerLink="/cluster">deployed brokers</a>.
     </p>

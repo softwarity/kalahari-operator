@@ -1,0 +1,10 @@
+apiVersion: v2
+name: kalahari-chart
+description: Kalahari, the AMQP 1.0 and MQTT broker - one broker, its configuration in a ConfigMap reloaded without a restart, its secrets in Kubernetes Secrets
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://softwarity.github.io/kalahari-operator/
+sources:
+  - https://github.com/softwarity/kalahari-operator
+keywords: [kalahari, amqp, mqtt, artemis, broker]

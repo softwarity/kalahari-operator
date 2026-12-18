@@ -1,0 +1,259 @@
+# Kalahari broker: one broker (a StatefulSet of one pod), its configuration
+# in a ConfigMap, its secrets in Kubernetes Secrets mounted as files.
+#
+# The configuration is reloaded without restarting the pod: the ConfigMap
+# and the Secrets are mounted as directories (never with subPath), so the
+# kubelet updates them in place and the broker sees the change (within a
+# minute or so, the kubelet's sync period). `helm upgrade` with another
+# configToml, or a rotated Secret, needs no restart. Listeners, users,
+# permissions, settings, [admin] and interceptors reload; the data
+# directory, the cluster, bridges, federations and mirrors need a restart
+# (the broker's log says which).
+
+image:
+  repository: docker.io/softwarity/kalahari
+  # Pin a version in production.
+  tag: latest
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# The broker's kalahari.toml, as TOML (no conversion from YAML): rendered
+# through `tpl`, so it may use the values ({{ .Values.admin.username }}) and
+# the release ({{ .Release.Namespace }}). Mounted at
+# /etc/kalahari/config/kalahari.toml. Secrets are referenced by file, never
+# written here: `password_file = "/etc/kalahari/secrets/<name>/<key>"` for a
+# Secret listed in `secrets` (every secret field has its `_file`: password,
+# password_hash, token, key, remote). Ready-to-adapt files: the TOML
+# templates of the documentation (Downloads).
+#
+# The default is a platform configuration: listeners, the admin user (its
+# password from a Secret), the data directory. Ports must match `service`.
+configToml: |
+  # Platform configuration: listeners, administrators, data.
+  #
+  # The topology (addresses, queues, the users and permissions of each
+  # service) does not belong here: each microservice declares its own in
+  # its chart (KalahariAddress, KalahariUser, KalahariPermission) through
+  # the Kalahari operator. See operator.enabled.
+
+  [broker]
+  data_dir = "/var/lib/kalahari"
+
+  # Plain listeners, for clients inside the cluster. Passwords cross them
+  # without TLS: allow_plain_without_tls says so (remove these listeners
+  # once every client uses TLS).
+  [[listeners]]
+  name = "amqp"
+  bind = "0.0.0.0:{{ .Values.service.ports.amqp }}"
+  allow_plain_without_tls = true
+
+  [[listeners]]
+  name = "mqtt"
+  bind = "0.0.0.0:{{ .Values.service.ports.mqtt }}"
+  protocol = "mqtt"
+  allow_plain_without_tls = true
+  {{- if .Values.tls.secretName }}
+
+  # TLS listeners: the certificate of the Secret tls.secretName.
+  [[listeners]]
+  name = "amqps"
+  bind = "0.0.0.0:{{ .Values.service.ports.amqps }}"
+  tls = { cert = "/etc/kalahari/tls/tls.crt", key = "/etc/kalahari/tls/tls.key" }
+
+  [[listeners]]
+  name = "mqtts"
+  bind = "0.0.0.0:{{ .Values.service.ports.mqtts }}"
+  protocol = "mqtt"
+  tls = { cert = "/etc/kalahari/tls/tls.crt", key = "/etc/kalahari/tls/tls.key" }
+  {{- end }}
+  {{- if .Values.service.ports.ws }}
+
+  # MQTT over WebSocket (browsers).
+  [[listeners]]
+  name = "mqtt-ws"
+  bind = "0.0.0.0:{{ .Values.service.ports.ws }}"
+  protocol = "mqtt"
+  websocket = true
+  websocket_path = "/mqtt"
+  {{- if .Values.tls.secretName }}
+  tls = { cert = "/etc/kalahari/tls/tls.crt", key = "/etc/kalahari/tls/tls.key" }
+  {{- else }}
+  allow_plain_without_tls = true
+  {{- end }}
+  {{- end }}
+
+  # The admin API, the console and /health (the probes), /metrics.
+  [admin]
+  bind = "0.0.0.0:{{ .Values.service.ports.admin }}"
+  {{- if include "kalahari.adminTls" . }}
+  tls = { cert = "/etc/kalahari/tls/tls.crt", key = "/etc/kalahari/tls/tls.key" }
+  {{- else }}
+  allow_plain_without_tls = true
+  {{- end }}
+
+  # The administrator: its password is the Secret admin.existingSecret's
+  # (or the one the chart makes).
+  [[users]]
+  name = {{ .Values.admin.username | quote }}
+  password_file = "/etc/kalahari/secrets/admin/password"
+  roles = ["admin"]
+  {{- if .Values.operator.enabled }}
+
+  # The Kalahari operator's user (operator.enabled): it declares the
+  # services' addresses, users and permissions through the admin API.
+  [[users]]
+  name = {{ .Values.operator.username | quote }}
+  password_file = "/etc/kalahari/secrets/operator/password"
+  roles = ["admin"]
+  {{- end }}
+
+  # Administrators may do everything; the services get the permissions
+  # their charts declare.
+  [[security]]
+  match = "#"
+  all = ["admin"]
+
+  # No auto-creation: every destination is declared, here or by a
+  # KalahariAddress in each service's chart. An unknown one fails at once
+  # with amqp:not-found, instead of being created as a multicast address
+  # (a topic) where a typo or a forgotten declaration silently drops what
+  # is sent. Clients such as @softwarity/nestjs-amqp never create
+  # destinations and rely on that error.
+  [[address_settings]]
+  match = "#"
+  auto_create_addresses = false
+  auto_create_queues = false
+
+# A ConfigMap of your own (key kalahari.toml, or broker.xml) instead of the
+# one the chart makes from configToml / brokerXml.
+existingConfigMap: ""
+
+# An Apache Artemis broker.xml, mounted as /etc/kalahari/config/broker.xml
+# instead of kalahari.toml (converted in memory at each start and reload;
+# configToml is then not used). The admin API and the data directory come
+# from the image's environment.
+brokerXml: ""
+
+# The administrator of the default configToml.
+admin:
+  username: admin
+  # A Secret with `username` and `password`. Empty: the chart makes
+  # <release>-admin with a random password, kept across upgrades
+  # (kubectl get secret <release>-admin -o jsonpath='{.data.password}' | base64 -d).
+  existingSecret: ""
+
+# Kubernetes Secrets mounted as files, each at /etc/kalahari/secrets/<name>/
+# (one file per key), for the `_file` fields of the TOML:
+#   secrets:
+#     - name: bridge            # /etc/kalahari/secrets/bridge/remote
+#       secretName: my-bridge   # a Secret of the release's namespace
+#   configToml: ... remote_file = "/etc/kalahari/secrets/bridge/remote"
+# A rotated Secret reloads the broker (no restart). `admin` and `operator`
+# are the chart's own names.
+secrets: []
+
+# TLS: a Secret with tls.crt, tls.key (and ca.crt for clients), mounted at
+# /etc/kalahari/tls/ (kubernetes.io/tls, cert-manager). The default
+# configToml then adds the TLS listeners (5671, 8883). A renewed
+# certificate is taken without a restart.
+tls:
+  secretName: ""
+  # The admin API over HTTPS too (the probes follow).
+  admin: false
+
+# The data directory (durable messages, declared objects).
+persistence:
+  enabled: true
+  size: 8Gi
+  # The cluster's default when empty.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+
+service:
+  type: ClusterIP
+  annotations: {}
+  # 0 (or empty) leaves a port out of the Service.
+  ports:
+    amqp: 5672
+    amqps: 5671
+    mqtt: 1883
+    mqtts: 8883
+    # MQTT over WebSocket: also adds its listener to the default configToml.
+    ws: 0
+    admin: 8161
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 1Gi }
+
+# On the admin API's /health (no credentials): it answers once the
+# listeners are bound.
+probes:
+  liveness:
+    enabled: true
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 6
+  readiness:
+    enabled: true
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+metrics:
+  # A Prometheus Operator ServiceMonitor on /metrics, with the admin
+  # user's credentials (the admin API asks for them).
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# More volumes and mounts, for the components of interceptors (a ConfigMap,
+# an image volume...), referenced by path from the TOML.
+extraVolumes: []
+extraVolumeMounts: []
+
+# More environment variables (KALAHARI_LOG=debug...).
+env: []
+
+# Non-root (the image's user 1000), read-only root file system: the broker
+# writes only to its data directory (and /tmp, an emptyDir).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile: { type: RuntimeDefault }
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+
+# The Kalahari operator (its own chart, kalahari-operator-chart, installed
+# FIRST: it brings the KalahariBroker CRD). On: the operator's user is added
+# to the default configToml, its Secret made (<release>-operator, username
+# and password), and a KalahariBroker pointing at this broker created, for
+# the services' charts to declare their addresses, users and permissions.
+operator:
+  enabled: false
+  username: kalahari-operator
+  # A Secret with `username` and `password` instead of the chart's.
+  existingSecret: ""
+  # The namespaces (globs) that may declare anything in this broker without
+  # a KalahariTenancyPolicy; only the release's namespace when empty.
+  allowedNamespaces: []
+  # Services connect with TLS (tls.secretName, with a ca.crt): their
+  # Secrets get amqps:// and mqtts:// URLs and the CA.
+  clientTls: false
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+terminationGracePeriodSeconds: 30

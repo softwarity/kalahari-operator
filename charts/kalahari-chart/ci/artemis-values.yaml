@@ -1,0 +1,7 @@
+existingConfigMap: ""
+brokerXml: |
+  <configuration xmlns="urn:activemq">
+    <core xmlns="urn:activemq:core">
+      <acceptors><acceptor name="amqp">tcp://0.0.0.0:5672?protocols=AMQP</acceptor></acceptors>
+    </core>
+  </configuration>

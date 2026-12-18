@@ -1,0 +1,130 @@
+{{- $ports := .Values.service.ports }}
+{{- $scheme := ternary "HTTPS" "HTTP" (eq (include "kalahari.adminTls" .) "true") }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "kalahari.fullname" . }}
+  labels: {{- include "kalahari.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ include "kalahari.fullname" . }}-headless
+  selector:
+    matchLabels: {{- include "kalahari.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kalahari.selector" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- /* No checksum of the configuration here: a change reloads, it
+      does not restart the pod. */}}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: kalahari
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The ConfigMap is a directory of its own, beside the Secrets.
+          command: ["kalahari", "--config", "/etc/kalahari/config"]
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.env }}
+          env: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            {{- range $name := list "amqp" "amqps" "mqtt" "mqtts" "ws" "admin" }}
+            {{- $port := index $ports $name }}
+            {{- if and $port (or (not (has $name (list "amqps" "mqtts"))) $.Values.tls.secretName) }}
+            - name: {{ $name }}
+              containerPort: {{ $port }}
+              protocol: TCP
+            {{- end }}
+            {{- end }}
+          {{- if .Values.probes.liveness.enabled }}
+          livenessProbe:
+            httpGet: { path: /health, port: admin, scheme: {{ $scheme }} }
+            {{- toYaml (omit .Values.probes.liveness "enabled") | nindent 12 }}
+          {{- end }}
+          {{- if .Values.probes.readiness.enabled }}
+          readinessProbe:
+            httpGet: { path: /health, port: admin, scheme: {{ $scheme }} }
+            {{- toYaml (omit .Values.probes.readiness "enabled") | nindent 12 }}
+          {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/kalahari/config, readOnly: true }
+            - { name: secret-admin, mountPath: /etc/kalahari/secrets/admin, readOnly: true }
+            {{- if .Values.operator.enabled }}
+            - { name: secret-operator, mountPath: /etc/kalahari/secrets/operator, readOnly: true }
+            {{- end }}
+            {{- range .Values.secrets }}
+            - { name: secret-{{ .name }}, mountPath: /etc/kalahari/secrets/{{ .name }}, readOnly: true }
+            {{- end }}
+            {{- if .Values.tls.secretName }}
+            - { name: tls, mountPath: /etc/kalahari/tls, readOnly: true }
+            {{- end }}
+            - { name: data, mountPath: /var/lib/kalahari }
+            - { name: tmp, mountPath: /tmp }
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: { name: {{ include "kalahari.configMap" . }} }
+        - name: secret-admin
+          secret: { secretName: {{ include "kalahari.adminSecret" . }} }
+        {{- if .Values.operator.enabled }}
+        - name: secret-operator
+          secret: { secretName: {{ include "kalahari.operatorSecret" . }} }
+        {{- end }}
+        {{- range .Values.secrets }}
+        {{- if has .name (list "admin" "operator") }}
+        {{- fail (printf "secrets: %q is the chart's own name" .name) }}
+        {{- end }}
+        - name: secret-{{ .name }}
+          secret: { secretName: {{ .secretName }}{{ if .optional }}, optional: true{{ end }} }
+        {{- end }}
+        {{- if .Values.tls.secretName }}
+        - name: tls
+          secret: { secretName: {{ .Values.tls.secretName }} }
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels: {{- include "kalahari.selector" . | nindent 10 }}
+      spec:
+        accessModes: {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}

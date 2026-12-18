@@ -13,6 +13,11 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/install.component').then((m) => m.InstallComponent),
   },
   {
+    path: 'broker-chart',
+    title: 'The broker\'s chart · Kalahari operator',
+    loadComponent: () => import('./pages/broker-chart.component').then((m) => m.BrokerChartComponent),
+  },
+  {
     path: 'example',
     title: 'A service · Kalahari operator',
     loadComponent: () => import('./pages/example.component').then((m) => m.ExampleComponent),

@@ -1,0 +1,30 @@
+{{- $ports := .Values.service.ports }}
+{{- range $svc := list "" "headless" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kalahari.fullname" $ }}{{ if $svc }}-headless{{ end }}
+  labels: {{- include "kalahari.labels" $ | nindent 4 }}
+  {{- if and (not $svc) $.Values.service.annotations }}
+  annotations: {{- toYaml $.Values.service.annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if $svc }}
+  clusterIP: None
+  publishNotReadyAddresses: true
+  {{- else }}
+  type: {{ $.Values.service.type }}
+  {{- end }}
+  selector: {{- include "kalahari.selector" $ | nindent 4 }}
+  ports:
+    {{- range $name := list "amqp" "amqps" "mqtt" "mqtts" "ws" "admin" }}
+    {{- $port := index $ports $name }}
+    {{- if and $port (or (not (has $name (list "amqps" "mqtts"))) $.Values.tls.secretName) }}
+    - name: {{ $name }}
+      port: {{ $port }}
+      targetPort: {{ $name }}
+      protocol: TCP
+    {{- end }}
+    {{- end }}
+{{- end }}

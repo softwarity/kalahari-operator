@@ -2,9 +2,11 @@ name: Release
 
 # Publishes a release, and only that: the operator's image
 # (docker.io/softwarity/kalahari-operator, linux/amd64 and linux/arm64,
-# signed) and its Helm chart, an OCI artifact in a repository of its own
-# (docker.io/softwarity/kalahari-operator-chart: chart and image tags would
-# collide in one). Started by a tag vX.Y.Z, or by hand; every run waits for
+# signed), its Helm chart and the broker's (kalahari-chart), each an OCI
+# artifact in a repository of its own (docker.io/softwarity/
+# kalahari-operator-chart, docker.io/softwarity/kalahari-chart: chart and
+# image tags would collide in one), both packages attached to the GitHub
+# release vX.Y.Z. Started by a tag vX.Y.Z, or by hand; every run waits for
 # an approval on the `release` environment.
 on:
   push:
@@ -120,10 +122,12 @@ jobs:
           cosign sign --yes --recursive "$IMAGE@$digest"
 
   chart:
-    name: Helm chart (OCI)
+    name: Helm charts (OCI, GitHub release)
     needs: [version, image]
     environment: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5.1.0
@@ -136,3 +140,15 @@ jobs:
           echo "$TOKEN" | helm registry login registry-1.docker.io -u "$USERNAME" --password-stdin
           helm package charts/kalahari-operator-chart --version "$V" --app-version "$V" -d dist
           helm push "dist/kalahari-operator-chart-$V.tgz" "$CHART_REGISTRY"
+          # The broker's chart: its version is the release's; its image tag
+          # stays the one values.yaml names.
+          helm package charts/kalahari-chart --version "$V" -d dist
+          helm push "dist/kalahari-chart-$V.tgz" "$CHART_REGISTRY"
+      - name: Both packages on the GitHub release
+        env:
+          V: ${{ needs.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$V" >/dev/null 2>&1 \
+            || gh release create "v$V" --target "$GITHUB_SHA" --title "v$V" --notes "See CHANGELOG.md."
+          gh release upload "v$V" "dist/kalahari-operator-chart-$V.tgz" "dist/kalahari-chart-$V.tgz" --clobber

@@ -1,0 +1,32 @@
+{{- if .Values.operator.enabled }}
+{{- $host := printf "%s.%s.svc" (include "kalahari.fullname" .) .Release.Namespace }}
+{{- $tls := .Values.operator.clientTls }}
+{{- if and $tls (not .Values.tls.secretName) }}
+{{- fail "operator.clientTls needs tls.secretName (with a ca.crt)" }}
+{{- end }}
+# The broker for the Kalahari operator: the services' charts name it
+# (brokerRef: { name: {{ include "kalahari.fullname" . }}, namespace: {{ .Release.Namespace }} }).
+# Its CRD comes with kalahari-operator-chart, installed first.
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariBroker
+metadata:
+  name: {{ include "kalahari.fullname" . }}
+  labels: {{- include "kalahari.labels" . | nindent 4 }}
+spec:
+  adminUrl: {{ ternary "https" "http" (eq (include "kalahari.adminTls" .) "true") }}://{{ $host }}:{{ .Values.service.ports.admin }}
+  credentialsSecret: {{ include "kalahari.operatorSecret" . }}
+  {{- if include "kalahari.adminTls" . }}
+  ca: { name: {{ .Values.tls.secretName }}, key: ca.crt }
+  {{- end }}
+  host: {{ $host }}
+  amqpPort: {{ ternary .Values.service.ports.amqps .Values.service.ports.amqp $tls }}
+  mqttPort: {{ ternary .Values.service.ports.mqtts .Values.service.ports.mqtt $tls }}
+  {{- if $tls }}
+  clientTls:
+    ca: { name: {{ .Values.tls.secretName }}, key: ca.crt }
+  {{- end }}
+  {{- with .Values.operator.allowedNamespaces }}
+  tenancy:
+    allowedNamespaces: {{- toYaml . | nindent 6 }}
+  {{- end }}
+{{- end }}

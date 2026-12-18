@@ -1,0 +1,3 @@
+operator:
+  enabled: true
+  allowedNamespaces: ["team-*", shop]

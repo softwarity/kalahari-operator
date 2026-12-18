@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `kalahari-chart`, the broker's Helm chart
+  (`oci://registry-1.docker.io/softwarity/kalahari-chart`, and its package
+  attached to each GitHub release): one Kalahari broker, `configToml` (raw
+  TOML through `tpl`) or `existingConfigMap` or `brokerXml`, mounted as a
+  directory so that `helm upgrade` reloads it without a restart; `secrets`
+  mounted at `/etc/kalahari/secrets/<name>/` for the TOML's `*_file`
+  fields; the administrator's Secret generated and kept across upgrades;
+  `tls`, `persistence`, `service`, `probes` on `/health`,
+  `metrics.serviceMonitor`, `extraVolumes`; non-root, read-only root file
+  system. `operator.enabled` (off by default) adds the operator's user, its
+  Secret and a `KalahariBroker` for the release, after the operator's
+  chart.
 - `KalahariCluster`: `spec.extraVolumes` and `spec.extraVolumeMounts`
   (standard pod volumes and container mounts) added to each broker pod,
   for the components of interceptors (a ConfigMap, an image volume…). The

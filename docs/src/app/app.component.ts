@@ -39,6 +39,7 @@ export class AppComponent {
   protected readonly links: DocLink[] = [
     { path: '/', label: 'Concepts', icon: 'hub' },
     { path: '/install', label: 'Install', icon: 'download' },
+    { path: '/broker-chart', label: 'The broker\'s chart', icon: 'inventory_2' },
     { path: '/example', label: 'A service', icon: 'deployed_code' },
     { path: '/reference', label: 'Reference', icon: 'list_alt' },
     { path: '/tenancy', label: 'Tenancy', icon: 'shield' },

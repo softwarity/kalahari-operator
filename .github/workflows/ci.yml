@@ -57,6 +57,9 @@ jobs:
       - run: helm lint charts/kalahari-operator-chart
       - run: helm lint charts/kalahari-operator-chart --set cluster.enabled=true
       - run: helm package charts/kalahari-operator-chart -d dist
+      - name: The broker's chart, rendered with several values
+        run: e2e/kalahari-chart-template.sh
+      - run: helm package charts/kalahari-chart -d dist
 
   image:
     name: Image ${{ matrix.platform }}

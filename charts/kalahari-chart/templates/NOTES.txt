@@ -1,0 +1,28 @@
+Kalahari {{ .Values.image.tag | default .Chart.AppVersion }} is starting in {{ .Release.Namespace }}.
+
+In the cluster:
+  AMQP   {{ include "kalahari.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.ports.amqp }}
+  MQTT   {{ include "kalahari.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.ports.mqtt }}
+{{- if .Values.tls.secretName }}
+  AMQPS  {{ include "kalahari.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.ports.amqps }}
+  MQTTS  {{ include "kalahari.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.ports.mqtts }}
+{{- end }}
+  Admin API and console  {{ ternary "https" "http" (eq (include "kalahari.adminTls" .) "true") }}://{{ include "kalahari.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.ports.admin }}/console/
+
+The administrator ({{ .Values.admin.username }}), its password:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "kalahari.adminSecret" . }} -o jsonpath='{.data.password}' | base64 -d
+
+The console from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kalahari.fullname" . }} {{ .Values.service.ports.admin }}
+
+The configuration (ConfigMap {{ include "kalahari.configMap" . }}) and the Secrets
+are reloaded when they change: `helm upgrade` with another configToml needs no
+restart. The broker's log says what was reloaded, or why not:
+  kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "kalahari.fullname" . }} | grep -i reload
+{{- if .Values.operator.enabled }}
+
+KalahariBroker {{ include "kalahari.fullname" . }} points the operator at this broker. A
+service's chart declares in it with:
+  brokerRef: { name: {{ include "kalahari.fullname" . }}, namespace: {{ .Release.Namespace }} }
+  kubectl -n {{ .Release.Namespace }} get kalaharibroker {{ include "kalahari.fullname" . }}
+{{- end }}
