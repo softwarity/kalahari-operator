@@ -12,3 +12,7 @@ updates:
   - package-ecosystem: npm
     directory: /docs
     schedule: { interval: weekly }
+    ignore:
+      # Angular 22 requires TypeScript < 6.1: lift this when Angular supports a newer TypeScript.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
