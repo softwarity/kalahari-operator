@@ -65,3 +65,36 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "kalahari-operator.serviceAccount" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.leaderElection.enabled }}
+---
+# Leader election: the Lease of the release's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kalahari-operator.fullname" . }}-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "kalahari-operator.fullname" . }}]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kalahari-operator.fullname" . }}-leader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kalahari-operator.fullname" . }}-leader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kalahari-operator.serviceAccount" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

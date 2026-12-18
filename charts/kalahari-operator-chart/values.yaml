@@ -5,6 +5,15 @@ image:
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
+# Replicas of the operator. With leader election, only the one holding the
+# Lease reconciles; the others take over when it goes (about 15 seconds when
+# it dies, at once when it stops).
+replicas: 1
+
+leaderElection:
+  # Off only with one replica.
+  enabled: true
+
 # Every resource is declared again on its broker this often (seconds).
 resyncSeconds: 300
 

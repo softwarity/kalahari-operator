@@ -13,7 +13,7 @@ step() { printf '\n=== %s\n' "$*"; }
 fail() { echo "FAILED: $*" >&2; diagnose; exit 1; }
 diagnose() {
   kubectl get kalaharibrokers,kalahariaddresses,kalahariusers,kalaharipermissions -A -o wide || true
-  kubectl -n kalahari-system logs deploy/kalahari-operator --tail=80 || true
+  kubectl -n kalahari-system logs -l app.kubernetes.io/name=kalahari-operator --tail=80 --prefix || true
 }
 cond() { # kind/name namespace condition reason-or-empty
   local q='{.status.conditions[?(@.type=="'"$3"'")].status}'
@@ -40,7 +40,14 @@ step "install: the chart (CRDs, RBAC, operator)"
 repo=${OPERATOR_IMAGE%:*}; tag=${OPERATOR_IMAGE##*:}
 helm upgrade --install kalahari-operator charts/kalahari-operator-chart -n kalahari-system --create-namespace \
   --set image.repository="$repo" --set image.tag="$tag" --set image.pullPolicy=IfNotPresent \
-  --set resyncSeconds=3600 --wait --timeout 3m
+  --set resyncSeconds=3600 --set replicas=2 --wait --timeout 3m
+
+step "leader election: one replica of two leads"
+leader() { kubectl -n kalahari-system get lease kalahari-operator -o jsonpath='{.spec.holderIdentity}'; }
+for _ in $(seq 1 30); do [ -n "$(leader)" ] && break; sleep 2; done
+first=$(leader)
+kubectl -n kalahari-system get pod "$first" >/dev/null || fail "the lease's holder ($first) is no pod"
+echo "ok: $first leads"
 
 step "a broker, and its KalahariBroker"
 sed "s#KALAHARI_IMAGE#$KALAHARI_IMAGE#" e2e/broker.yaml | kubectl apply -f -
@@ -109,6 +116,12 @@ after=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 [ "$before" != "$after" ] || fail "the broker's instance did not change"
 echo "ok: instance $before -> $after, declared again"
 client send-receive-2
+
+step "leader election: the leader's pod goes, the other replica takes over"
+kubectl -n kalahari-system delete pod "$first" --wait
+for _ in $(seq 1 30); do l=$(leader); [ -n "$l" ] && [ "$l" != "$first" ] && break; sleep 2; done
+[ -n "$l" ] && [ "$l" != "$first" ] || fail "no replica took the lease over from $first"
+echo "ok: $l leads"
 
 step "delete: the resources go, and so do their objects on the broker"
 kubectl -n shop delete kalahariaddress events-again outside --wait --timeout=$T

@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! kalahari-operator          runs the controllers (in the cluster, or with
-//!                            the current kubeconfig)
+//!                            the current kubeconfig), once it holds the
+//!                            leader's Lease (`--no-leader-election`: at once)
 //! kalahari-operator crds     prints the CRDs (YAML)
 //! ```
 
@@ -15,6 +16,7 @@ mod cluster;
 mod controller;
 mod crd;
 mod error;
+mod lease;
 mod status;
 mod tenancy;
 
@@ -73,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("run") | None => {}
         Some(other) => anyhow::bail!(
-            "unknown command {other}: kalahari-operator [run [--without-cluster] | crds [--core | --cluster] [--json] | --version]"
+            "unknown command {other}: kalahari-operator [run [--without-cluster] [--no-leader-election] | crds [--core | --cluster] [--json] | --version]"
         ),
     }
     // KalahariCluster's controller, unless turned off (its CRD and rights
@@ -88,6 +90,25 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = Client::try_default().await?;
+    // Of several replicas, only the leader reconciles.
+    let elector = (!flag("--no-leader-election")).then(|| {
+        let namespace = std::env::var("POD_NAMESPACE")
+            .unwrap_or_else(|_| client.default_namespace().to_owned());
+        let name =
+            std::env::var("KALAHARI_LEASE_NAME").unwrap_or_else(|_| "kalahari-operator".into());
+        let identity = std::env::var("POD_NAME").unwrap_or_else(|_| {
+            let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "operator".into());
+            format!("{host}-{}", &controller::user::password()[..8])
+        });
+        lease::Elector::new(client.clone(), &namespace, &name, &identity)
+    });
+    if let Some(e) = &elector {
+        tracing::info!(identity = e.identity(), "waiting to lead");
+        tokio::select! {
+            _ = e.acquire() => {}
+            _ = shutdown() => return Ok(()),
+        }
+    }
     let ctx = Arc::new(Ctx {
         client: client.clone(),
         resync: env_secs("KALAHARI_RESYNC_SECONDS", 300),
@@ -138,12 +159,38 @@ async fn main() -> anyhow::Result<()> {
         .reconcile_all_on(rx_p)
         .shutdown_on_signal()
         .run(permission::reconcile, retry, ctx.clone());
-    tokio::join!(
-        clusters,
-        drain(brokers, "KalahariBroker"),
-        drain(addresses, "KalahariAddress"),
-        drain(users, "KalahariUser"),
-        drain(permissions, "KalahariPermission"),
-    );
+    let run = async {
+        tokio::join!(
+            clusters,
+            drain(brokers, "KalahariBroker"),
+            drain(addresses, "KalahariAddress"),
+            drain(users, "KalahariUser"),
+            drain(permissions, "KalahariPermission"),
+        )
+    };
+    match &elector {
+        None => {
+            run.await;
+        }
+        Some(e) => tokio::select! {
+            _ = run => e.release().await,
+            // Another replica leads now: this one stops at once.
+            _ = e.hold() => anyhow::bail!("leadership lost"),
+        },
+    }
     Ok(())
+}
+
+/// SIGTERM or SIGINT.
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => tokio::select! {
+            _ = term.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        },
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }

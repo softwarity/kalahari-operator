@@ -4,10 +4,14 @@ metadata:
   name: {{ include "kalahari-operator.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels: {{- include "kalahari-operator.labels" . | nindent 4 }}
+{{- if and (gt (int .Values.replicas) 1) (not .Values.leaderElection.enabled) }}
+{{- fail "replicas > 1 needs leaderElection.enabled: two replicas would declare the same objects twice over" }}
+{{- end }}
 spec:
-  # One replica: two would declare the same objects twice over.
-  replicas: 1
-  strategy: { type: Recreate }
+  replicas: {{ .Values.replicas }}
+  # With leader election, the new pod waits for the lease the old one
+  # releases as it stops; without, never two at once.
+  strategy: { type: {{ if .Values.leaderElection.enabled }}RollingUpdate{{ else }}Recreate{{ end }} }
   selector:
     matchLabels: {{- include "kalahari-operator.selector" . | nindent 6 }}
   template:
@@ -30,10 +34,20 @@ spec:
         - name: operator
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if not .Values.cluster.enabled }}
-          args: [run, --without-cluster]
-          {{- end }}
+          args:
+            - run
+            {{- if not .Values.cluster.enabled }}
+            - --without-cluster
+            {{- end }}
+            {{- if not .Values.leaderElection.enabled }}
+            - --no-leader-election
+            {{- end }}
           env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: POD_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - { name: KALAHARI_LEASE_NAME, value: {{ include "kalahari-operator.fullname" . | quote }} }
             - { name: RUST_LOG, value: {{ .Values.logLevel | quote }} }
             - { name: KALAHARI_RESYNC_SECONDS, value: {{ .Values.resyncSeconds | quote }} }
             {{- with .Values.cluster.defaultImage }}
