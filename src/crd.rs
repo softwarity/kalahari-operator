@@ -476,7 +476,8 @@ pub struct GrantRule {
 /// Which namespaces may declare which addresses, users and grants, on
 /// which brokers. Cluster-scoped: set by the platform's administrators.
 /// Resources outside every policy are refused (`Error`, `PolicyRefused`),
-/// except in the broker's own namespace.
+/// except in the broker's own namespace and in the namespaces its
+/// `tenancy.allowedNamespaces` names.
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, KubeSchema)]
 #[kube(
     group = "kalahari.softwarity.io",
@@ -566,6 +567,34 @@ pub struct KalahariBrokerSpec {
     /// (`ca.crt`) to verify the broker with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_tls: Option<ClientTls>,
+    /// Which namespaces may declare in this broker without a
+    /// `KalahariTenancyPolicy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenancy: Option<BrokerTenancy>,
+}
+
+/// Which namespaces may declare in a broker. Its own namespace always may;
+/// a namespace matching `allowedNamespaces` may declare anything, no policy
+/// needed; any other namespace, only what a `KalahariTenancyPolicy` allows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerTenancy {
+    /// Namespace names whose resources may declare any address, user and
+    /// grant; `*` matches any run of characters (`team-*`), `["*"]` every
+    /// namespace. Empty or absent: none but the broker's own.
+    #[serde(default)]
+    pub allowed_namespaces: Vec<String>,
+}
+
+impl KalahariBrokerSpec {
+    /// The namespaces allowed everything, as `tenancy.allowedNamespaces`
+    /// names them.
+    pub fn allowed_namespaces(&self) -> &[String] {
+        self.tenancy
+            .as_ref()
+            .map(|t| t.allowed_namespaces.as_slice())
+            .unwrap_or_default()
+    }
 }
 
 /// TLS of the listeners clients connect to.

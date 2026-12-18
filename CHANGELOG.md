@@ -18,6 +18,11 @@
 - `KalahariTenancyPolicy` (cluster-scoped): which namespaces may declare
   which address patterns, user names, certificate subjects and grants;
   anything outside is refused (`Error`, `PolicyRefused`).
+- `KalahariBroker` and `KalahariCluster`: `spec.tenancy.allowedNamespaces`,
+  the namespaces (globs, `["*"]` every one) that declare anything in the
+  broker without a policy. Absent: only the broker's own namespace; any
+  other, what a `KalahariTenancyPolicy` allows. A change checks every
+  resource again within seconds.
 - Every resource reports `Ready`, `Conflict` and `Error` with its
   `observedGeneration`; validation in the schema (CEL), no webhook.
 - Objects are owned on the broker (`k8s:<namespace>/<kind>/<name>/<uid>`),

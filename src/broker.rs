@@ -25,6 +25,8 @@ pub struct Broker {
     pub tls: bool,
     /// The CA bundle (PEM) clients verify the broker's listeners with.
     pub client_ca: Option<String>,
+    /// Namespaces allowed everything (`tenancy.allowedNamespaces`).
+    pub allowed_namespaces: Vec<String>,
 }
 
 /// A key of a Secret, as text.
@@ -87,6 +89,7 @@ pub async fn connect(
         mqtt_port: spec.mqtt_port.unwrap_or(MQTT_PORT),
         tls: spec.client_tls.is_some(),
         client_ca,
+        allowed_namespaces: spec.allowed_namespaces().to_vec(),
     })
 }
 

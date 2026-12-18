@@ -1,6 +1,6 @@
 //! What brings every resource back to its broker: a broker that lost its
 //! state (its `instance` changed: a new data directory, a restore), a
-//! tenancy policy that changed; and the declarations whose resource is
+//! tenancy policy or a broker's `allowedNamespaces` that changed; and the declarations whose resource is
 //! gone (its finalizer removed by hand) removed from the broker.
 
 use std::sync::Arc;
@@ -34,40 +34,57 @@ fn tell(triggers: &mut [Sender<()>]) {
     }
 }
 
+/// What tenancy depends on: every policy (by version) and every broker's
+/// `allowedNamespaces`. A change in it checks every resource again.
+pub fn tenancy_fingerprint(
+    policies: &[KalahariTenancyPolicy],
+    brokers: &[KalahariBroker],
+) -> String {
+    let mut v: Vec<String> = policies
+        .iter()
+        .map(|p| {
+            format!(
+                "policy {}@{}",
+                p.name_any(),
+                p.resource_version().unwrap_or_default()
+            )
+        })
+        .chain(brokers.iter().map(|b| {
+            format!(
+                "broker {}/{}={}",
+                b.namespace().unwrap_or_default(),
+                b.name_any(),
+                b.spec.allowed_namespaces().join(",")
+            )
+        }))
+        .collect();
+    v.sort();
+    v.join(";")
+}
+
 pub async fn run(ctx: Arc<Ctx>, mut triggers: Vec<Sender<()>>) {
-    let mut policies = String::new();
+    let mut tenancy = String::new();
     let mut round = 0u32;
     loop {
         tokio::time::sleep(EVERY).await;
         round += 1;
-        // A policy added, changed or removed: everything is checked again.
-        let p: Api<KalahariTenancyPolicy> = Api::all(ctx.client.clone());
-        if let Ok(list) = p.list(&Default::default()).await {
-            let mut v: Vec<String> = list
-                .items
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}@{}",
-                        p.name_any(),
-                        p.resource_version().unwrap_or_default()
-                    )
-                })
-                .collect();
-            v.sort();
-            let now = v.join(",");
-            if now != policies {
-                if round > 1 {
-                    tracing::info!("tenancy policies changed: every resource checked again");
-                    tell(&mut triggers);
-                }
-                policies = now;
-            }
-        }
         let brokers: Api<KalahariBroker> = Api::all(ctx.client.clone());
         let Ok(list) = brokers.list(&Default::default()).await else {
             continue;
         };
+        // A policy added, changed or removed, a broker's allowedNamespaces
+        // changed: everything is checked again.
+        let p: Api<KalahariTenancyPolicy> = Api::all(ctx.client.clone());
+        if let Ok(policies) = p.list(&Default::default()).await {
+            let now = tenancy_fingerprint(&policies.items, &list.items);
+            if now != tenancy {
+                if round > 1 {
+                    tracing::info!("tenancy changed: every resource checked again");
+                    tell(&mut triggers);
+                }
+                tenancy = now;
+            }
+        }
         for c in list.items {
             let ns = c.namespace().unwrap_or_default();
             let Ok(b) = broker::connect(&ctx.client, &ns, &c.spec, None).await else {
@@ -170,6 +187,42 @@ async fn orphans(ctx: &Ctx, admin: &Admin) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_of_allowed_namespaces_changes_the_tenancy() {
+        use crate::crd::{BrokerTenancy, KalahariBrokerSpec};
+        let broker = |allowed: &[&str], instance: &str| {
+            let mut b = KalahariBroker::new(
+                "kalahari",
+                KalahariBrokerSpec {
+                    admin_url: "http://kalahari:8161".into(),
+                    credentials_secret: "admin".into(),
+                    ca: None,
+                    host: None,
+                    amqp_port: None,
+                    mqtt_port: None,
+                    client_tls: None,
+                    tenancy: Some(BrokerTenancy {
+                        allowed_namespaces: allowed.iter().map(|s| s.to_string()).collect(),
+                    }),
+                },
+            );
+            b.metadata.namespace = Some("messaging".into());
+            b.metadata.resource_version = Some(instance.into());
+            b
+        };
+        let before = tenancy_fingerprint(&[], &[broker(&[], "1")]);
+        assert_ne!(
+            before,
+            tenancy_fingerprint(&[], &[broker(&["team-*"], "2")])
+        );
+        assert_ne!(
+            tenancy_fingerprint(&[], &[broker(&["team-*"], "2")]),
+            tenancy_fingerprint(&[], &[broker(&["*"], "3")])
+        );
+        // Its status written (a new resource version), its tenancy the same.
+        assert_eq!(before, tenancy_fingerprint(&[], &[broker(&[], "9")]));
+    }
 
     #[test]
     fn owners_are_read_back() {

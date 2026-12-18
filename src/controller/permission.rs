@@ -50,7 +50,7 @@ async fn declare(o: &KalahariPermission, ctx: &Ctx) -> Result<Outcome, Error> {
     let ns = o.namespace().unwrap_or_default();
     let b = broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await?;
     let t = Tenancy::load(&ctx.client, &ns).await?;
-    let scope = t.scope(&o.spec.broker_ref, &b.namespace);
+    let scope = t.scope(&o.spec.broker_ref, &b);
     for rule in &o.spec.rules {
         for a in &rule.addresses {
             for p in &rule.permissions {

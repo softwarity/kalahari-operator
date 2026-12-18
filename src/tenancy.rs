@@ -3,8 +3,9 @@
 //! falls within one of them.
 //!
 //! A resource in the broker's own namespace is always allowed (its
-//! administrators deploy it). Anywhere else, nothing is allowed unless a
-//! policy says so.
+//! administrators deploy it), and so is one in a namespace the broker's
+//! `tenancy.allowedNamespaces` names. Anywhere else, nothing is allowed
+//! unless a policy says so.
 
 use std::collections::BTreeMap;
 
@@ -82,19 +83,22 @@ pub fn selects(sel: &LabelSelector, labels: &BTreeMap<String, String>) -> bool {
 /// The policies that apply to a resource declaring in a broker.
 pub struct Scope<'a> {
     policies: Vec<&'a KalahariTenancyPolicy>,
-    /// The broker's own namespace: everything is allowed.
-    own: bool,
+    /// The broker's own namespace, or one of its `allowedNamespaces`:
+    /// everything is allowed.
+    open: bool,
 }
 
 impl<'a> Scope<'a> {
     /// `namespace` (with its labels): the resource's; `broker`, as the
-    /// resource refers to it, in `broker_namespace`.
+    /// resource refers to it, in `broker_namespace`, allowing everything to
+    /// `allowed` (its `tenancy.allowedNamespaces`).
     pub fn new(
         all: &'a [KalahariTenancyPolicy],
         namespace: &str,
         labels: &BTreeMap<String, String>,
         broker: &BrokerRef,
         broker_namespace: &str,
+        allowed: &[String],
     ) -> Scope<'a> {
         let policies = all
             .iter()
@@ -116,13 +120,13 @@ impl<'a> Scope<'a> {
             .collect();
         Scope {
             policies,
-            own: namespace == broker_namespace,
+            open: namespace == broker_namespace || allowed.iter().any(|g| glob(g, namespace)),
         }
     }
 
     /// Whether `address` (a name or a pattern) may be declared.
     pub fn address(&self, address: &str) -> Result<(), String> {
-        if self.own
+        if self.open
             || self
                 .policies
                 .iter()
@@ -137,7 +141,7 @@ impl<'a> Scope<'a> {
 
     /// Whether a user name may be taken.
     pub fn user(&self, username: &str) -> Result<(), String> {
-        if self.own
+        if self.open
             || self
                 .policies
                 .iter()
@@ -152,7 +156,7 @@ impl<'a> Scope<'a> {
 
     /// Whether a certificate subject may sign in.
     pub fn subject(&self, subject: &str) -> Result<(), String> {
-        if self.own
+        if self.open
             || self
                 .policies
                 .iter()
@@ -167,7 +171,7 @@ impl<'a> Scope<'a> {
 
     /// Whether `permission` may be granted on `pattern`.
     pub fn grant(&self, pattern: &str, permission: Permission) -> Result<(), String> {
-        if self.own
+        if self.open
             || self.policies.iter().any(|p| {
                 p.spec.grants.iter().any(|g| {
                     g.permissions.contains(&permission)
@@ -244,7 +248,7 @@ mod tests {
             namespace: Some("messaging".into()),
         };
         let none = BTreeMap::new();
-        let s = Scope::new(&all, "shop", &none, &broker, "messaging");
+        let s = Scope::new(&all, "shop", &none, &broker, "messaging", &[]);
         assert!(s.address("shop.orders").is_ok());
         assert!(s.address("billing.invoices").is_err());
         assert!(s.user("shop-api").is_ok());
@@ -252,10 +256,113 @@ mod tests {
         assert!(s.grant("catalog.events", Permission::Consume).is_ok());
         assert!(s.grant("catalog.events", Permission::Send).is_err());
         assert!(s.grant("catalog.#", Permission::Consume).is_err());
-        let other = Scope::new(&all, "billing", &none, &broker, "messaging");
+        let other = Scope::new(&all, "billing", &none, &broker, "messaging", &[]);
         assert!(other.address("shop.orders").is_err(), "no policy: refused");
-        let own = Scope::new(&all, "messaging", &none, &broker, "messaging");
+        let own = Scope::new(&all, "messaging", &none, &broker, "messaging", &[]);
         assert!(own.address("anything").is_ok(), "the broker's namespace");
+    }
+
+    /// Whether a scope allows everything: an address, a user, a certificate
+    /// subject and a grant no policy names.
+    fn allows_everything(s: &Scope) -> bool {
+        s.address("billing.invoices").is_ok()
+            && s.address("#").is_ok()
+            && s.user("admin").is_ok()
+            && s.subject("CN=anyone").is_ok()
+            && s.grant("#", Permission::Manage).is_ok()
+    }
+
+    /// Whether a scope refuses all of it.
+    fn refuses_everything(s: &Scope) -> bool {
+        s.address("billing.invoices").is_err()
+            && s.address("#").is_err()
+            && s.user("admin").is_err()
+            && s.subject("CN=anyone").is_err()
+            && s.grant("#", Permission::Manage).is_err()
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_brokers_own_namespace_is_allowed_everything() {
+        let broker = BrokerRef {
+            name: "kalahari".into(),
+            namespace: None,
+        };
+        let none = BTreeMap::new();
+        for allowed in [names(&[]), names(&["team-*"])] {
+            let s = Scope::new(&[], "messaging", &none, &broker, "messaging", &allowed);
+            assert!(allows_everything(&s), "allowed: {allowed:?}");
+        }
+    }
+
+    #[test]
+    fn an_allowed_namespace_needs_no_policy() {
+        let broker = BrokerRef {
+            name: "kalahari".into(),
+            namespace: Some("messaging".into()),
+        };
+        let none = BTreeMap::new();
+        let scope = |ns, allowed: &[&str]| {
+            allows_everything(&Scope::new(
+                &[],
+                ns,
+                &none,
+                &broker,
+                "messaging",
+                &names(allowed),
+            ))
+        };
+        // By name, by glob, every namespace.
+        assert!(scope("billing", &["shop", "billing"]));
+        assert!(scope("team-b", &["team-*"]));
+        assert!(scope("anything", &["*"]));
+        // Not named: refused (no policy).
+        assert!(!scope("billing", &["shop"]));
+        assert!(!scope("teams", &["team-*"]));
+        // A policy that allows less does not restrict an allowed namespace.
+        let all = vec![policy(&["shop"])];
+        let s = Scope::new(&all, "shop", &none, &broker, "messaging", &names(&["shop"]));
+        assert!(allows_everything(&s));
+    }
+
+    #[test]
+    fn elsewhere_only_policies_allow() {
+        let broker = BrokerRef {
+            name: "kalahari".into(),
+            namespace: Some("messaging".into()),
+        };
+        let none = BTreeMap::new();
+        let all = vec![policy(&["shop"])];
+        // A namespace not allowed by the broker: its policy, and only it.
+        let s = Scope::new(
+            &all,
+            "shop",
+            &none,
+            &broker,
+            "messaging",
+            &names(&["team-*"]),
+        );
+        assert!(s.address("shop.orders").is_ok());
+        assert!(s.address("billing.invoices").is_err());
+        assert!(s.user("shop-api").is_ok());
+        assert!(s.user("admin").is_err());
+        assert!(s.grant("shop.orders", Permission::Consume).is_ok());
+        assert!(s.grant("shop.orders", Permission::Manage).is_err());
+        // No policy, nothing allowed by the broker (the default): refused.
+        let s = Scope::new(&all, "billing", &none, &broker, "messaging", &[]);
+        assert!(refuses_everything(&s));
+        let s = Scope::new(
+            &[],
+            "billing",
+            &none,
+            &broker,
+            "messaging",
+            &names(&["team-*"]),
+        );
+        assert!(refuses_everything(&s));
     }
 
     #[test]

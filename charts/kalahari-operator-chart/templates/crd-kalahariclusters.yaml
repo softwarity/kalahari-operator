@@ -658,6 +658,22 @@ spec:
                     nullable: true
                     type: string
                 type: object
+              tenancy:
+                description: |-
+                  Which namespaces may declare in it without a
+                  `KalahariTenancyPolicy`: the `tenancy` of its `KalahariBroker`.
+                nullable: true
+                properties:
+                  allowedNamespaces:
+                    default: []
+                    description: |-
+                      Namespace names whose resources may declare any address, user and
+                      grant; `*` matches any run of characters (`team-*`), `["*"]` every
+                      namespace. Empty or absent: none but the broker's own.
+                    items:
+                      type: string
+                    type: array
+                type: object
               tls:
                 description: |-
                   The certificate of the nodes: between them (mutual TLS), and of the

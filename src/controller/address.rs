@@ -33,10 +33,10 @@ pub fn body(o: &KalahariAddress) -> Value {
 
 /// Checks the address against the tenancy policies: its name, its queues,
 /// where its dead letters and expired messages go.
-async fn allowed(o: &KalahariAddress, ctx: &Ctx, broker_namespace: &str) -> Result<(), Error> {
+async fn allowed(o: &KalahariAddress, ctx: &Ctx, b: &broker::Broker) -> Result<(), Error> {
     let ns = o.namespace().unwrap_or_default();
     let t = Tenancy::load(&ctx.client, &ns).await?;
-    let scope = t.scope(&o.spec.broker_ref, broker_namespace);
+    let scope = t.scope(&o.spec.broker_ref, b);
     let mut names = vec![o.address()];
     names.extend(o.spec.queues.iter().map(|q| q.name.clone()));
     if let Some(s) = &o.spec.settings {
@@ -52,7 +52,7 @@ async fn allowed(o: &KalahariAddress, ctx: &Ctx, broker_namespace: &str) -> Resu
 async fn declare(o: &KalahariAddress, ctx: &Ctx) -> Result<Outcome, Error> {
     let ns = o.namespace().unwrap_or_default();
     let b = broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await?;
-    allowed(o, ctx, &b.namespace).await?;
+    allowed(o, ctx, &b).await?;
     // An older resource claiming the address, unless both share it: it
     // keeps it (even after the broker lost both declarations).
     let all: Api<KalahariAddress> = Api::all(ctx.client.clone());

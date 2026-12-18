@@ -11,7 +11,7 @@ use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::crd::CommonStatus;
+use crate::crd::{BrokerTenancy, CommonStatus};
 
 // ---------------------------------------------------------------------------
 // KalahariCluster
@@ -129,6 +129,10 @@ pub struct KalahariClusterSpec {
     /// Paused: the operator changes nothing of the deployment.
     #[serde(default)]
     pub paused: bool,
+    /// Which namespaces may declare in it without a
+    /// `KalahariTenancyPolicy`: the `tenancy` of its `KalahariBroker`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenancy: Option<BrokerTenancy>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

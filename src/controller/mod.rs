@@ -91,13 +91,15 @@ impl Tenancy {
         })
     }
 
-    pub fn scope(&self, broker: &BrokerRef, broker_namespace: &str) -> Scope<'_> {
+    /// The scope of a resource referring to `broker`, resolved as `b`.
+    pub fn scope(&self, broker: &BrokerRef, b: &crate::broker::Broker) -> Scope<'_> {
         Scope::new(
             &self.policies,
             &self.namespace,
             &self.labels,
             broker,
-            broker_namespace,
+            &b.namespace,
+            &b.allowed_namespaces,
         )
     }
 }

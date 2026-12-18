@@ -105,6 +105,22 @@ spec:
                 minimum: 0.0
                 nullable: true
                 type: integer
+              tenancy:
+                description: |-
+                  Which namespaces may declare in this broker without a
+                  `KalahariTenancyPolicy`.
+                nullable: true
+                properties:
+                  allowedNamespaces:
+                    default: []
+                    description: |-
+                      Namespace names whose resources may declare any address, user and
+                      grant; `*` matches any run of characters (`team-*`), `["*"]` every
+                      namespace. Empty or absent: none but the broker's own.
+                    items:
+                      type: string
+                    type: array
+                type: object
             required:
             - adminUrl
             - credentialsSecret
@@ -884,7 +900,8 @@ spec:
               Which namespaces may declare which addresses, users and grants, on
               which brokers. Cluster-scoped: set by the platform's administrators.
               Resources outside every policy are refused (`Error`, `PolicyRefused`),
-              except in the broker's own namespace.
+              except in the broker's own namespace and in the namespaces its
+              `tenancy.allowedNamespaces` names.
             properties:
               addresses:
                 default: []

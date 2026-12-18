@@ -152,6 +152,49 @@ YAML
 cond kalahariaddress/outside shop Error PolicyRefused
 declared | grep -q billing.invoices && fail "a refused address reached the broker"
 
+step "tenancy: namespaces refused, then allowed by the broker's allowedNamespaces, then by *"
+for n in team-b other; do
+  kubectl create namespace $n --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f - <<YAML
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariAddress
+metadata: { name: jobs, namespace: $n }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  address: $n.jobs
+  routing: [anycast]
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: worker, namespace: $n }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  username: $n-worker
+YAML
+done
+for n in team-b other; do cond kalahariaddress/jobs $n Error PolicyRefused; cond kalahariuser/worker $n Error PolicyRefused; done
+kubectl -n team-b get secret worker-kalahari >/dev/null 2>&1 && fail "a refused user got its Secret"
+kubectl -n messaging patch kalaharibroker kalahari --type=merge -p '{"spec":{"tenancy":{"allowedNamespaces":["team-*"]}}}'
+for r in kalahariaddress/jobs kalahariuser/worker; do cond $r team-b Ready; done
+kubectl -n team-b get secret worker-kalahari >/dev/null || fail "an allowed user has no Secret"
+declared | grep -q '"name":"team-b.jobs"' || fail "team-b.jobs not on the broker"
+[ "$(kubectl -n other get kalahariaddress jobs -o jsonpath='{.status.conditions[?(@.type=="Error")].reason}')" = PolicyRefused ] \
+  || fail "other is not in team-*, yet not refused"
+kubectl -n messaging patch kalaharibroker kalahari --type=merge -p '{"spec":{"tenancy":{"allowedNamespaces":["*"]}}}'
+for r in kalahariaddress/jobs kalahariuser/worker; do cond $r other Ready; done
+declared | grep -q '"name":"other.jobs"' || fail "other.jobs not on the broker"
+echo "ok: refused, allowed by team-*, every namespace allowed by *"
+
+step "tenancy: allowedNamespaces removed, those namespaces are refused again; the broker keeps what it holds"
+kubectl -n messaging patch kalaharibroker kalahari --type=json -p '[{"op":"remove","path":"/spec/tenancy"}]'
+# Ready resources are not due before the resync (an hour): only the
+# tenancy's change checks them again.
+for n in team-b other; do cond kalahariaddress/jobs $n Error PolicyRefused; done
+declared | grep -q '"name":"team-b.jobs"' || fail "a refused address was removed from the broker"
+for n in team-b other; do kubectl -n $n delete kalahariaddress/jobs kalahariuser/worker --wait --timeout=$T; done
+declared | grep -q '\.jobs"' && fail "a deleted resource's address is left on the broker"
+echo "ok: refused again, kept on the broker until deleted, then removed"
+
 step "broker restart, its data lost: everything declared again"
 # The periodic resync is an hour away: only the instance's change brings
 # the objects back.

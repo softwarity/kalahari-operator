@@ -112,6 +112,22 @@ export const CRDS: Crd[] = [
         "",
         "",
         "≥ 0.0; ≤ 65535.0"
+      ],
+      [
+        "spec.tenancy",
+        "object",
+        "",
+        "",
+        "Which namespaces may declare in this broker without a `KalahariTenancyPolicy`.",
+        ""
+      ],
+      [
+        "spec.tenancy.allowedNamespaces",
+        "[]string",
+        "",
+        "[]",
+        "Namespace names whose resources may declare any address, user and grant; `*` matches any run of characters (`team-*`), `[\"*\"]` every namespace. Empty or absent: none but the broker's own.",
+        ""
       ]
     ]
   },

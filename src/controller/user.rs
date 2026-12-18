@@ -143,7 +143,7 @@ async fn declare(o: &KalahariUser, ctx: &Ctx) -> Result<Outcome, Error> {
     let ns = o.namespace().unwrap_or_default();
     let b = broker::resolve(&ctx.client, &o.spec.broker_ref, &ns).await?;
     let t = Tenancy::load(&ctx.client, &ns).await?;
-    let scope = t.scope(&o.spec.broker_ref, &b.namespace);
+    let scope = t.scope(&o.spec.broker_ref, &b);
     let username = o.username();
     scope.user(&username).map_err(Error::Policy)?;
     // An older resource with the same user name keeps it.
@@ -290,6 +290,7 @@ mod tests {
             mqtt_port: if tls { 8883 } else { 1883 },
             tls,
             client_ca: client_ca.map(Into::into),
+            allowed_namespaces: vec![],
         }
     }
 

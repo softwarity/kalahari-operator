@@ -33,7 +33,7 @@ use crate::admin::Admin;
 use crate::broker::{self, AMQP_PORT, MQTT_PORT};
 use crate::controller::Ctx;
 use crate::controller::user::{MANAGER, password};
-use crate::crd::{ClientTls, KalahariBrokerSpec, SecretKeyRef};
+use crate::crd::{BrokerTenancy, ClientTls, KalahariBrokerSpec, SecretKeyRef};
 use crate::error::Error;
 use crate::status::{self, Outcome, conditions};
 
@@ -66,8 +66,13 @@ pub fn node_admin_url(cluster: &str, namespace: &str, ordinal: i32) -> String {
 }
 
 /// The `KalahariBroker` the cluster is declared in through: clients
-/// connect with TLS, and users' Secrets get the cluster's CA.
-pub fn broker_spec(cluster: &str, namespace: &str) -> KalahariBrokerSpec {
+/// connect with TLS, and users' Secrets get the cluster's CA; the
+/// cluster's `tenancy`.
+pub fn broker_spec(
+    cluster: &str,
+    namespace: &str,
+    tenancy: Option<BrokerTenancy>,
+) -> KalahariBrokerSpec {
     KalahariBrokerSpec {
         admin_url: admin_url(cluster, namespace),
         credentials_secret: admin_secret(cluster),
@@ -79,6 +84,7 @@ pub fn broker_spec(cluster: &str, namespace: &str) -> KalahariBrokerSpec {
         amqp_port: Some(AMQPS_PORT),
         mqtt_port: Some(MQTTS_PORT),
         client_tls: Some(ClientTls { ca: None }),
+        tenancy,
     }
 }
 
@@ -92,7 +98,7 @@ async fn managed_admin(
     Ok(broker::connect(
         &ctx.client,
         namespace,
-        &broker_spec(cluster, namespace),
+        &broker_spec(cluster, namespace, None),
         url,
     )
     .await?
@@ -409,7 +415,7 @@ async fn ensure_broker(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
         &json!({
             "apiVersion": "kalahari.softwarity.io/v1alpha1", "kind": "KalahariBroker",
             "metadata": { "name": o.name_any(), "namespace": ns(o), "labels": labels(o), "ownerReferences": [owner_ref(o)] },
-            "spec": broker_spec(&o.name_any(), &ns(o)),
+            "spec": broker_spec(&o.name_any(), &ns(o), o.spec.tenancy.clone()),
         }),
     )
     .await
@@ -840,6 +846,7 @@ mod tests {
                 affinity: None,
                 pod_annotations: Default::default(),
                 paused: false,
+                tenancy: None,
             },
         );
         c.metadata.namespace = Some("msg".into());
@@ -927,12 +934,27 @@ mod tests {
 
     #[test]
     fn clients_of_a_cluster_connect_with_tls_and_get_its_ca() {
-        let b = broker_spec("kb", "msg");
+        let b = broker_spec("kb", "msg", None);
         assert_eq!((b.amqp_port, b.mqtt_port), (Some(5671), Some(8883)));
         let t = b.client_tls.expect("clients connect with TLS");
         // No CA of its own: the admin API's, the cluster's CA.
         assert_eq!(t.ca, None);
         assert_eq!(b.ca.unwrap().key, "ca.crt");
+    }
+
+    #[test]
+    fn the_clusters_tenancy_is_its_brokers() {
+        let t = BrokerTenancy {
+            allowed_namespaces: vec!["team-*".into()],
+        };
+        let b = broker_spec("kb", "msg", Some(t.clone()));
+        assert_eq!(b.tenancy, Some(t));
+        assert_eq!(b.allowed_namespaces(), ["team-*"]);
+        assert!(
+            broker_spec("kb", "msg", None)
+                .allowed_namespaces()
+                .is_empty()
+        );
     }
 
     #[test]
