@@ -44,7 +44,8 @@ import { CodeComponent } from '../code/code.component';
     <div class="callout">
       <strong>The broker never sees the password twice.</strong> The operator sends it once per
       declaration; the broker keeps only SCRAM verifiers and keeps them while the password is the same.
-      Delete the Secret to get a new password: the operator writes a new one and declares it.
+      Delete the Secret to get a new password: the operator declares a new one, then writes it. The
+      Secret is written only once the broker has applied the user.
     </div>
   `,
 })

@@ -169,8 +169,10 @@ $ kubectl -n billing get kalahariaddress invoices -o jsonpath='{.status.conditio
 billing.invoices is outside the addresses the tenancy policies allow this namespace
 ```
 
-A refused `KalahariUser` gets no Secret: a pod reading its credentials from it
-stays in `CreateContainerConfigError` (`secret "api-kalahari" not found`).
+A `KalahariUser`'s Secret is written only once the broker has applied the
+user: a refused one gets none, and a pod reading its credentials from it stays
+in `CreateContainerConfigError` (`secret "api-kalahari" not found`). A user
+refused after it was applied keeps its Secret, as the broker keeps the user.
 The fix is the platform team's: add the namespace to the broker's
 `allowedNamespaces`, or a policy that allows it; or the developer picks what
 the namespace's policy covers. Once allowed, the resource is declared within
@@ -182,7 +184,10 @@ a resource declaring an address, queue, address settings, user or
 certificate subject the file declares is refused by the broker (`409`), the
 file's object stays untouched, and the resource reports `Conflict` (`Ready`
 `False`, reason `Conflict`) with the broker's reason, such as `address
-shop.orders is declared in the configuration file`.
+shop.orders is declared in the configuration file`. As with a refusal, a
+`KalahariUser` in conflict gets no Secret (one written before is removed), so
+a pod using it stays in `CreateContainerConfigError` until the conflict
+clears: another name in the resource, or the object removed from the file.
 
 The broker must be a Kalahari release whose admin API has declared objects
 (`/api/v1/declared`).

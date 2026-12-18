@@ -45,8 +45,10 @@ import type { Row } from './table';
       <dd>The operator puts it back as its resource says at the next resync (5 minutes by default).</dd>
       <dt>Can the broker's file declare the same address?</dt>
       <dd>The file wins: the broker refuses the declaration, the file's address stays untouched, and
-        the resource reports <code>Conflict</code> with the broker's reason until one of them goes
-        (<a routerLink="/tenancy" fragment="file">the broker's configuration file</a>).</dd>
+        the resource reports <code>Conflict</code> with the broker's reason until one of them goes. A
+        <code>KalahariUser</code> in conflict gets no Secret, so a pod using it waits in
+        <code>CreateContainerConfigError</code> (<a routerLink="/tenancy" fragment="file">the broker's
+        configuration file</a>).</dd>
       <dt>Can I run two operators?</dt>
       <dd>One release per cluster, with as many replicas as you like (<code>replicas</code>): they elect
         a leader with a Lease and only the leader reconciles. Two releases would declare the same
@@ -68,7 +70,7 @@ kubectl -n kalahari-system get lease kalahari-operator         # which replica l
 
   protected readonly reasons: Row[] = [
     ['PolicyRefused', 'The namespace is neither the broker\u2019s, nor in its tenancy.allowedNamespaces, nor allowed this by a tenancy policy.', 'Ask the platform team to add the namespace or a policy; or change the address, user or pattern.'],
-    ['Conflict', 'An older resource holds the address or user name, or the broker\u2019s file declares it (the file wins).', 'Rename, say shared: true on both, or remove the other.'],
+    ['Conflict', 'An older resource holds the address or user name, or the broker\u2019s file declares it (the file wins). A user in conflict gets no Secret.', 'Rename, say shared: true on both, or remove the other.'],
     ['BrokerNotFound', 'No KalahariBroker of that name in that namespace.', 'Check brokerRef (namespace defaults to the resource\u2019s).'],
     ['BrokerUnreachable', 'The admin API does not answer.', 'Check adminUrl, the CA, network policies.'],
     ['BrokerRefused', 'The broker refused the declaration (401, 403, 400).', 'Check the credentials (manage on #), the message.'],

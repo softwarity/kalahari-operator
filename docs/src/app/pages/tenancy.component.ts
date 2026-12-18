@@ -157,8 +157,11 @@ import type { Row } from './table';
     </table>
 
     <p>
-      A refused <code>KalahariUser</code> gets no Secret: a pod that reads its credentials from it does
-      not start, and stays in <code>CreateContainerConfigError</code>.
+      A <code>KalahariUser</code>'s Secret is written only once the broker has applied the user: a
+      refused one gets none, and a pod that reads its credentials from it does not start, staying in
+      <code>CreateContainerConfigError</code>. A user refused after it was applied (a policy narrowed)
+      keeps its Secret: the broker keeps the user, whose credentials still sign in, until the resource
+      is deleted.
     </p>
 
     <app-code lang="bash" [code]="refusedPod" />
@@ -208,10 +211,15 @@ import type { Row } from './table';
 
     <p>
       <code>Conflict</code> is not <code>Error</code>: the resource is valid and allowed, the name is
-      taken. A <code>KalahariUser</code> in conflict with the file still has its Secret written, but the
-      broker's user is the file's, with the file's password: the Secret's credentials do not sign in.
-      Give the resource another name, or remove the object from the file: the resource is declared
-      within seconds.
+      taken. For the developer it looks like a refusal: a <code>KalahariUser</code> in conflict (with
+      the file, or with an older resource holding the user name) gets no Secret, and a Secret the
+      operator wrote for it before is removed, since its credentials would not sign in as the file's
+      user. A pod using it stays in <code>CreateContainerConfigError</code>, as above.
+    </p>
+
+    <p>
+      To fix it, give the resource another name, or have the platform team remove the object from the
+      file: the resource is declared within seconds, its Secret written, and the waiting pod starts.
     </p>
   `,
 })

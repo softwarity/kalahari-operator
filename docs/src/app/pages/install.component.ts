@@ -104,7 +104,7 @@ export class InstallComponent {
   protected readonly rbac: Row[] = [
     ['its own resources', 'get, list, watch, patch, update', 'Read them, add and remove its finalizer.'],
     ['their status', 'get, patch, update', 'Conditions.'],
-    ['secrets', 'get, create, patch', 'The broker\u2019s credentials (read by name), users\u2019 Secrets (written). No list, no watch.'],
+    ['secrets', 'get, create, patch, delete', 'The broker\u2019s credentials (read by name), users\u2019 Secrets (written; deleted, when its KalahariUser owns it, while the user is in conflict). No list, no watch.'],
     ['namespaces', 'get', 'Labels, for the tenancy policies\u2019 namespaceSelector.'],
     ['leases (its namespace)', 'create; get, update its own', 'Leader election.'],
   ];
