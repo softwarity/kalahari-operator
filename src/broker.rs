@@ -6,7 +6,7 @@ use k8s_openapi::api::core::v1::Secret;
 use kube::{Api, Client};
 
 use crate::admin::{Admin, Credentials};
-use crate::crd::{BrokerRef, KalahariBroker, KalahariBrokerSpec};
+use crate::crd::{BrokerRef, KalahariBroker, KalahariBrokerSpec, SecretKeyRef};
 use crate::error::Error;
 
 /// Kalahari's usual ports.
@@ -21,6 +21,10 @@ pub struct Broker {
     pub host: Option<String>,
     pub amqp_port: u16,
     pub mqtt_port: u16,
+    /// Clients connect with TLS.
+    pub tls: bool,
+    /// The CA bundle (PEM) clients verify the broker's listeners with.
+    pub client_ca: Option<String>,
 }
 
 /// A key of a Secret, as text.
@@ -61,17 +65,12 @@ pub async fn connect(
         }
     };
     let ca = match &spec.ca {
-        Some(c) => {
-            let s = secrets.get_opt(&c.name).await?.ok_or_else(|| {
-                Error::NotReady(format!("Secret {namespace}/{} not found", c.name))
-            })?;
-            Some(key(&s, &c.key).ok_or_else(|| {
-                Error::NotReady(format!(
-                    "Secret {namespace}/{} has no {} yet",
-                    c.name, c.key
-                ))
-            })?)
-        }
+        Some(c) => Some(pem(&secrets, namespace, c).await?),
+        None => None,
+    };
+    let client_ca = match spec.client_tls.as_ref().map(|t| t.ca.as_ref()) {
+        Some(Some(c)) if Some(c) != spec.ca.as_ref() => Some(pem(&secrets, namespace, c).await?),
+        Some(_) => ca.clone(),
         None => None,
     };
     let admin = Admin::new(
@@ -86,6 +85,22 @@ pub async fn connect(
         host: spec.host.clone(),
         amqp_port: spec.amqp_port.unwrap_or(AMQP_PORT),
         mqtt_port: spec.mqtt_port.unwrap_or(MQTT_PORT),
+        tls: spec.client_tls.is_some(),
+        client_ca,
+    })
+}
+
+/// A PEM certificate held by a Secret's key.
+async fn pem(secrets: &Api<Secret>, namespace: &str, r: &SecretKeyRef) -> Result<String, Error> {
+    let s = secrets
+        .get_opt(&r.name)
+        .await?
+        .ok_or_else(|| Error::NotReady(format!("Secret {namespace}/{} not found", r.name)))?;
+    key(&s, &r.key).ok_or_else(|| {
+        Error::NotReady(format!(
+            "Secret {namespace}/{} has no {} yet",
+            r.name, r.key
+        ))
     })
 }
 

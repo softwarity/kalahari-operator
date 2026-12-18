@@ -56,7 +56,8 @@ pub fn body(o: &KalahariUser, password: Option<&str>) -> Value {
     v
 }
 
-/// What the user's Secret holds: its credentials and where to connect.
+/// What the user's Secret holds: its credentials, where to connect and,
+/// when clients connect with TLS, the CA bundle to verify the broker with.
 pub fn secret_data(username: &str, password: Option<&str>, b: &Broker) -> BTreeMap<String, String> {
     let mut d = BTreeMap::from([("username".to_owned(), username.to_owned())]);
     if let Some(p) = password {
@@ -70,14 +71,19 @@ pub fn secret_data(username: &str, password: Option<&str>, b: &Broker) -> BTreeM
             Some(p) => format!("{username}:{p}@"),
             None => String::new(),
         };
+        let s = if b.tls { "s" } else { "" };
         d.insert(
             "amqpUrl".into(),
-            format!("amqp://{auth}{h}:{}", b.amqp_port),
+            format!("amqp{s}://{auth}{h}:{}", b.amqp_port),
         );
         d.insert(
             "mqttUrl".into(),
-            format!("mqtt://{auth}{h}:{}", b.mqtt_port),
+            format!("mqtt{s}://{auth}{h}:{}", b.mqtt_port),
         );
+    }
+    d.insert("tls".into(), b.tls.to_string());
+    if let Some(ca) = &b.client_ca {
+        d.insert("ca.crt".into(), ca.clone());
     }
     d
 }
@@ -267,5 +273,46 @@ mod tests {
         let p = password();
         assert_eq!(p.len(), 32);
         assert_ne!(p, password());
+    }
+
+    fn broker(tls: bool, client_ca: Option<&str>) -> Broker {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        Broker {
+            namespace: "messaging".into(),
+            admin: crate::admin::Admin::new(
+                "https://kb:8161",
+                crate::admin::Credentials::Bearer("t".into()),
+                None,
+            )
+            .unwrap(),
+            host: Some("kb.messaging.svc".into()),
+            amqp_port: if tls { 5671 } else { 5672 },
+            mqtt_port: if tls { 8883 } else { 1883 },
+            tls,
+            client_ca: client_ca.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_tls_broker_gives_its_ca_and_tls_urls() {
+        let ca = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let d = secret_data("shop-api", Some("pw"), &broker(true, Some(ca)));
+        assert_eq!(d["ca.crt"], ca);
+        assert_eq!(d["tls"], "true");
+        assert_eq!(d["amqpUrl"], "amqps://shop-api:pw@kb.messaging.svc:5671");
+        assert_eq!(d["mqttUrl"], "mqtts://shop-api:pw@kb.messaging.svc:8883");
+        // TLS with the system's roots: no CA of its own.
+        let d = secret_data("shop-api", None, &broker(true, None));
+        assert!(!d.contains_key("ca.crt"));
+        assert_eq!(d["amqpUrl"], "amqps://kb.messaging.svc:5671");
+    }
+
+    #[test]
+    fn a_plain_broker_gives_no_ca() {
+        let d = secret_data("shop-api", Some("pw"), &broker(false, None));
+        assert!(!d.contains_key("ca.crt"));
+        assert_eq!(d["tls"], "false");
+        assert_eq!(d["amqpUrl"], "amqp://shop-api:pw@kb.messaging.svc:5672");
+        assert_eq!(d["mqttUrl"], "mqtt://shop-api:pw@kb.messaging.svc:1883");
     }
 }

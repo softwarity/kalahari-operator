@@ -58,6 +58,38 @@ export const CRDS: Crd[] = [
         ""
       ],
       [
+        "spec.clientTls",
+        "object",
+        "",
+        "",
+        "Clients connect with TLS on `amqpPort` and `mqttPort`: users' Secrets get `amqps://` and `mqtts://` URLs and the CA bundle (`ca.crt`) to verify the broker with.",
+        ""
+      ],
+      [
+        "spec.clientTls.ca",
+        "object",
+        "",
+        "",
+        "The CA bundle (PEM) the listeners' certificates are signed by, written to users' Secrets as `ca.crt`. The admin API's `ca` when absent; neither: no `ca.crt` (the system's roots).",
+        ""
+      ],
+      [
+        "spec.clientTls.ca.key",
+        "string",
+        "yes",
+        "",
+        "",
+        ""
+      ],
+      [
+        "spec.clientTls.ca.name",
+        "string",
+        "yes",
+        "",
+        "",
+        ""
+      ],
+      [
         "spec.credentialsSecret",
         "string",
         "yes",

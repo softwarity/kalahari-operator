@@ -106,6 +106,11 @@ pub struct KalahariClusterSpec {
     pub resources: Option<ResourceRequirements>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<ClusterTls>,
+    /// Also the plain listeners, AMQP (5672) and MQTT (1883), without TLS:
+    /// only on a network nothing untrusted reaches. Off by default: clients
+    /// connect with TLS, AMQPS (5671) and MQTTS (8883).
+    #[serde(default)]
+    pub plain_listeners: bool,
     /// TOML added to the generated `kalahari.toml` (listeners, address
     /// settings, `[[security]]`…). Keys the operator sets (`[broker]
     /// data_dir`, `[cluster]`, `[admin]`) are not to be repeated.

@@ -574,6 +574,13 @@ spec:
                 default: false
                 description: 'Paused: the operator changes nothing of the deployment.'
                 type: boolean
+              plainListeners:
+                default: false
+                description: |-
+                  Also the plain listeners, AMQP (5672) and MQTT (1883), without TLS:
+                  only on a network nothing untrusted reaches. Off by default: clients
+                  connect with TLS, AMQPS (5671) and MQTTS (8883).
+                type: boolean
               podAnnotations:
                 additionalProperties:
                   type: string

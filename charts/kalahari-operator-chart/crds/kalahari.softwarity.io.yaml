@@ -66,6 +66,29 @@ spec:
                 - key
                 - name
                 type: object
+              clientTls:
+                description: |-
+                  Clients connect with TLS on `amqpPort` and `mqttPort`: users'
+                  Secrets get `amqps://` and `mqtts://` URLs and the CA bundle
+                  (`ca.crt`) to verify the broker with.
+                nullable: true
+                properties:
+                  ca:
+                    description: |-
+                      The CA bundle (PEM) the listeners' certificates are signed by,
+                      written to users' Secrets as `ca.crt`. The admin API's `ca` when
+                      absent; neither: no `ca.crt` (the system's roots).
+                    nullable: true
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                type: object
               credentialsSecret:
                 description: |-
                   A Secret of this namespace with `username` and `password` (Basic),

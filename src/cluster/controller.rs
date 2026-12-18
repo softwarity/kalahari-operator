@@ -33,7 +33,7 @@ use crate::admin::Admin;
 use crate::broker::{self, AMQP_PORT, MQTT_PORT};
 use crate::controller::Ctx;
 use crate::controller::user::{MANAGER, password};
-use crate::crd::{KalahariBrokerSpec, SecretKeyRef};
+use crate::crd::{ClientTls, KalahariBrokerSpec, SecretKeyRef};
 use crate::error::Error;
 use crate::status::{self, Outcome, conditions};
 
@@ -42,8 +42,8 @@ pub const RAFT_PORT: u16 = 7000;
 const DATA: &str = "/var/lib/kalahari";
 const CONFIG: &str = "/etc/kalahari";
 const TLS: &str = "/etc/kalahari-tls";
-const AMQPS_PORT: u16 = 5671;
-const MQTTS_PORT: u16 = 8883;
+pub const AMQPS_PORT: u16 = 5671;
+pub const MQTTS_PORT: u16 = 8883;
 
 /// The Secret holding the operator's admin credentials.
 pub fn admin_secret(cluster: &str) -> String {
@@ -65,7 +65,8 @@ pub fn node_admin_url(cluster: &str, namespace: &str, ordinal: i32) -> String {
     format!("https://{cluster}-{ordinal}.{cluster}-nodes.{namespace}.svc:{ADMIN_PORT}")
 }
 
-/// The `KalahariBroker` the cluster is declared in through.
+/// The `KalahariBroker` the cluster is declared in through: clients
+/// connect with TLS, and users' Secrets get the cluster's CA.
 pub fn broker_spec(cluster: &str, namespace: &str) -> KalahariBrokerSpec {
     KalahariBrokerSpec {
         admin_url: admin_url(cluster, namespace),
@@ -75,8 +76,9 @@ pub fn broker_spec(cluster: &str, namespace: &str) -> KalahariBrokerSpec {
             key: "ca.crt".into(),
         }),
         host: Some(format!("{cluster}.{namespace}.svc")),
-        amqp_port: Some(AMQP_PORT),
-        mqtt_port: Some(MQTT_PORT),
+        amqp_port: Some(AMQPS_PORT),
+        mqtt_port: Some(MQTTS_PORT),
+        client_tls: Some(ClientTls { ca: None }),
     }
 }
 
@@ -137,18 +139,34 @@ pub fn dns_names(name: &str, namespace: &str) -> Vec<String> {
 }
 
 /// One node's `kalahari.toml`: what the operator sets, then the spec's own.
+/// Clients connect with TLS; the plain listeners only with
+/// `plainListeners`.
 pub fn node_config(o: &KalahariCluster, id: i32, nodes: i32) -> String {
     let name = o.name_any();
     let namespace = ns(o);
-    let mut t = format!(
-        r##"# Written by the Kalahari operator for {namespace}/{name}, node {id}: changes are overwritten.
-[broker]
-data_dir = "{DATA}"
-
+    let plain = if o.spec.plain_listeners {
+        format!(
+            r#"
+# spec.plainListeners: without TLS.
 [[listeners]]
 name = "amqp"
 bind = "0.0.0.0:{AMQP_PORT}"
 allow_plain_without_tls = true
+
+[[listeners]]
+name = "mqtt"
+bind = "0.0.0.0:{MQTT_PORT}"
+protocol = "mqtt"
+allow_plain_without_tls = true
+"#
+        )
+    } else {
+        String::new()
+    };
+    let mut t = format!(
+        r##"# Written by the Kalahari operator for {namespace}/{name}, node {id}: changes are overwritten.
+[broker]
+data_dir = "{DATA}"
 
 [[listeners]]
 name = "amqps"
@@ -156,17 +174,11 @@ bind = "0.0.0.0:{AMQPS_PORT}"
 tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
 
 [[listeners]]
-name = "mqtt"
-bind = "0.0.0.0:{MQTT_PORT}"
-protocol = "mqtt"
-allow_plain_without_tls = true
-
-[[listeners]]
 name = "mqtts"
 bind = "0.0.0.0:{MQTTS_PORT}"
 protocol = "mqtt"
 tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
-
+{plain}
 [admin]
 bind = "0.0.0.0:{ADMIN_PORT}"
 tls = {{ cert = "{TLS}/tls.crt", key = "{TLS}/tls.key" }}
@@ -189,7 +201,7 @@ all = ["admin"]
         for n in 1..=nodes {
             let h = node_host(&name, &namespace, n);
             t.push_str(&format!(
-                "\n[cluster.nodes.{n}]\nraft = \"{h}:{RAFT_PORT}\"\namqp = \"{h}:{AMQP_PORT}\"\nmqtt = \"{h}:{MQTT_PORT}\"\n"
+                "\n[cluster.nodes.{n}]\nraft = \"{h}:{RAFT_PORT}\"\namqp = \"{h}:{AMQPS_PORT}\"\nmqtt = \"{h}:{MQTTS_PORT}\"\n"
             ));
         }
     }
@@ -348,6 +360,14 @@ async fn ensure_services(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
     let name = o.name_any();
     let port = |n: &str, p: u16| json!({ "name": n, "port": p, "targetPort": p });
     let svc = o.spec.service.clone().unwrap_or_default();
+    let mut ports = vec![port("amqps", AMQPS_PORT), port("mqtts", MQTTS_PORT)];
+    if o.spec.plain_listeners {
+        ports.extend([port("amqp", AMQP_PORT), port("mqtt", MQTT_PORT)]);
+    }
+    let mut service_ports = ports.clone();
+    service_ports.push(port("admin", ADMIN_PORT));
+    let mut node_ports = vec![port("raft", RAFT_PORT), port("admin", ADMIN_PORT)];
+    node_ports.extend(ports);
     apply_json(
         &api,
         &name,
@@ -357,7 +377,7 @@ async fn ensure_services(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
             "spec": {
                 "type": svc.r#type.unwrap_or_else(|| "ClusterIP".into()),
                 "selector": labels(o),
-                "ports": [port("amqp", AMQP_PORT), port("amqps", AMQPS_PORT), port("mqtt", MQTT_PORT), port("mqtts", MQTTS_PORT), port("admin", ADMIN_PORT)],
+                "ports": service_ports,
             },
         }),
     )
@@ -373,7 +393,7 @@ async fn ensure_services(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
                 "clusterIP": "None",
                 "publishNotReadyAddresses": true,
                 "selector": labels(o),
-                "ports": [port("raft", RAFT_PORT), port("amqp", AMQP_PORT), port("mqtt", MQTT_PORT), port("admin", ADMIN_PORT)],
+                "ports": node_ports,
             },
         }),
     )
@@ -393,6 +413,19 @@ async fn ensure_broker(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
         }),
     )
     .await
+}
+
+/// The pod's ports: the plain listeners' only with `plainListeners`.
+fn container_ports(plain: bool) -> Vec<Value> {
+    let mut ports = vec![("amqps", AMQPS_PORT), ("mqtts", MQTTS_PORT)];
+    if plain {
+        ports.extend([("amqp", AMQP_PORT), ("mqtt", MQTT_PORT)]);
+    }
+    ports.extend([("admin", ADMIN_PORT), ("raft", RAFT_PORT)]);
+    ports
+        .into_iter()
+        .map(|(name, p)| json!({ "name": name, "containerPort": p }))
+        .collect()
 }
 
 /// The StatefulSet, at `replicas` pods.
@@ -435,11 +468,7 @@ fn statefulset(o: &KalahariCluster, image: &str, replicas: i32) -> Value {
             secret_env("KALAHARI_USER", "username"),
             secret_env("KALAHARI_PASSWORD", "password"),
         ],
-        "ports": [
-            { "name": "amqp", "containerPort": AMQP_PORT }, { "name": "amqps", "containerPort": AMQPS_PORT },
-            { "name": "mqtt", "containerPort": MQTT_PORT }, { "name": "mqtts", "containerPort": MQTTS_PORT },
-            { "name": "admin", "containerPort": ADMIN_PORT }, { "name": "raft", "containerPort": RAFT_PORT },
-        ],
+        "ports": container_ports(s.plain_listeners),
         "readinessProbe": probe(3, 3),
         "livenessProbe": probe(30, 6),
         "volumeMounts": [
@@ -649,8 +678,8 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
                     .add_node(&json!({
                         "id": id,
                         "raft": format!("{h}:{RAFT_PORT}"),
-                        "amqp": format!("{h}:{AMQP_PORT}"),
-                        "mqtt": format!("{h}:{MQTT_PORT}"),
+                        "amqp": format!("{h}:{AMQPS_PORT}"),
+                        "mqtt": format!("{h}:{MQTTS_PORT}"),
                     }))
                     .await?;
                 return Ok(Progress {
@@ -801,6 +830,7 @@ mod tests {
                 storage: None,
                 resources: None,
                 tls: None,
+                plain_listeners: false,
                 config: Some(
                     "[[address_settings]]\nmatch = \"#\"\nmax_delivery_attempts = 5".into(),
                 ),
@@ -833,6 +863,76 @@ mod tests {
         );
         let single: toml::Value = toml::from_str(&node_config(&cluster(1), 1, 1)).unwrap();
         assert!(single.get("cluster").is_none(), "one node: no [cluster]");
+    }
+
+    fn listeners(v: &toml::Value) -> Vec<(String, bool)> {
+        v["listeners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["name"].as_str().unwrap().to_owned(),
+                    l.get("tls").is_some(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn listeners_are_tls_only_unless_plain_is_asked() {
+        let v: toml::Value = toml::from_str(&node_config(&cluster(3), 1, 3)).unwrap();
+        assert_eq!(
+            listeners(&v),
+            [("amqps".into(), true), ("mqtts".into(), true)]
+        );
+        // Redirects between nodes go to the TLS listeners.
+        assert_eq!(
+            v["cluster"]["nodes"]["2"]["amqp"].as_str(),
+            Some("kb-1.kb-nodes.msg.svc:5671")
+        );
+        assert_eq!(
+            v["cluster"]["nodes"]["2"]["mqtt"].as_str(),
+            Some("kb-1.kb-nodes.msg.svc:8883")
+        );
+        let names = |p: &[Value]| -> Vec<String> {
+            p.iter()
+                .map(|p| p["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(&container_ports(false)),
+            ["amqps", "mqtts", "admin", "raft"]
+        );
+
+        let mut c = cluster(3);
+        c.spec.plain_listeners = true;
+        let v: toml::Value = toml::from_str(&node_config(&c, 1, 3)).unwrap();
+        let l = listeners(&v);
+        assert!(l.contains(&("amqp".into(), false)) && l.contains(&("mqtt".into(), false)));
+        assert!(l.contains(&("amqps".into(), true)) && l.contains(&("mqtts".into(), true)));
+        assert!(
+            v["listeners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|l| l.get("tls").is_none())
+                .all(|l| l["allow_plain_without_tls"].as_bool() == Some(true))
+        );
+        assert_eq!(
+            names(&container_ports(true)),
+            ["amqps", "mqtts", "amqp", "mqtt", "admin", "raft"]
+        );
+    }
+
+    #[test]
+    fn clients_of_a_cluster_connect_with_tls_and_get_its_ca() {
+        let b = broker_spec("kb", "msg");
+        assert_eq!((b.amqp_port, b.mqtt_port), (Some(5671), Some(8883)));
+        let t = b.client_tls.expect("clients connect with TLS");
+        // No CA of its own: the admin API's, the cluster's CA.
+        assert_eq!(t.ca, None);
+        assert_eq!(b.ca.unwrap().key, "ca.crt");
     }
 
     #[test]

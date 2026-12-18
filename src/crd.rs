@@ -561,6 +561,22 @@ pub struct KalahariBrokerSpec {
     pub amqp_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt_port: Option<u16>,
+    /// Clients connect with TLS on `amqpPort` and `mqttPort`: users'
+    /// Secrets get `amqps://` and `mqtts://` URLs and the CA bundle
+    /// (`ca.crt`) to verify the broker with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_tls: Option<ClientTls>,
+}
+
+/// TLS of the listeners clients connect to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientTls {
+    /// The CA bundle (PEM) the listeners' certificates are signed by,
+    /// written to users' Secrets as `ca.crt`. The admin API's `ca` when
+    /// absent; neither: no `ca.crt` (the system's roots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<SecretKeyRef>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
