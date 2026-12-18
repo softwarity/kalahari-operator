@@ -116,6 +116,6 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/k3d-io/k3d/v5.9.0/install.sh | TAG=v5.9.0 bash
           k3d cluster create e2e --no-lb --wait --k3s-arg "--disable=traefik@server:0"
           for i in "$OPERATOR_IMAGE" "$KALAHARI_IMAGE"; do k3d image import -c e2e "$i"; done
-      - name: Install, declare, send and receive, conflict, policy, allowed namespaces, broker restart, delete
+      - name: Install, declare, send and receive, conflicts (the broker file), policy, allowed namespaces, broker restart, delete
         if: steps.broker.outputs.available == 'true'
         run: e2e/run.sh

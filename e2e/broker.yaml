@@ -50,6 +50,12 @@ data:
     [[security]]
     match = "#"
     all = ["admin"]
+
+    # A user of the file: a KalahariUser taking its name is in conflict.
+    [[users]]
+    name = "shop-legacy"
+    password = "the-files-password"
+    roles = ["legacy"]
 ---
 apiVersion: apps/v1
 kind: StatefulSet

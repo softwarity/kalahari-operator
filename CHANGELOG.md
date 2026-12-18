@@ -18,6 +18,11 @@
 - `KalahariTenancyPolicy` (cluster-scoped): which namespaces may declare
   which address patterns, user names, certificate subjects and grants;
   anything outside is refused (`Error`, `PolicyRefused`).
+- A `KalahariUser`'s Secret is written once the broker has applied the user,
+  never for a user in `Conflict` (the broker's file or an older resource
+  holds the name; a Secret written before is removed): a pod using it waits
+  in `CreateContainerConfigError` instead of signing in with credentials the
+  broker refuses.
 - `KalahariBroker` and `KalahariCluster`: `spec.tenancy.allowedNamespaces`,
   the namespaces (globs, `["*"]` every one) that declare anything in the
   broker without a policy. Absent: only the broker's own namespace; any

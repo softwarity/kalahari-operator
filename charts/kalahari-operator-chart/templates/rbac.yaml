@@ -19,10 +19,11 @@ rules:
     resources: [kalahariaddresses/finalizers, kalahariusers/finalizers, kalaharipermissions/finalizers]
     verbs: [update]
   # Brokers' credentials (read), users' Secrets (written, owned by their
-  # KalahariUser). No list or watch: Secrets are read by name only.
+  # KalahariUser; deleted only when owned by one whose user is in
+  # conflict). No list or watch: Secrets are read by name only.
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, create, patch]
+    verbs: [get, create, patch, delete]
   # Namespace labels, for the tenancy policies' namespaceSelector.
   - apiGroups: [""]
     resources: [namespaces]

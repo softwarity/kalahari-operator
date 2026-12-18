@@ -128,6 +128,64 @@ YAML
 cond kalahariaddress/events-again shop Conflict
 cond kalahariaddress/events shop Ready
 
+step "conflict with the broker's file: a user it declares gets no Secret, until the conflict clears"
+kubectl apply -f - <<'YAML'
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: legacy, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  username: shop-legacy
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: late, namespace: shop }
+spec:
+  brokerRef: { name: kalahari, namespace: messaging }
+  username: shop-late
+YAML
+cond kalahariuser/legacy shop Conflict
+msg=$(kubectl -n shop get kalahariuser legacy -o jsonpath='{.status.conditions[?(@.type=="Conflict")].message}')
+echo "$msg" | grep -q "configuration file" || fail "the conflict's reason: $msg"
+kubectl -n shop get secret legacy-kalahari >/dev/null 2>&1 && fail "a user in conflict with the file got a Secret"
+cond kalahariuser/late shop Ready
+kubectl -n shop get secret late-kalahari >/dev/null || fail "an applied user has no Secret"
+echo "ok: shop-legacy in Conflict ($msg), no Secret; shop-late Ready, its Secret written"
+restart_broker() { # the broker's kalahari.toml given on stdin; its data lost, everything declared again
+  kubectl -n messaging create configmap kalahari --from-file=kalahari.toml=/dev/stdin --dry-run=client -o yaml \
+    | kubectl apply -f - >/dev/null
+  kubectl -n messaging delete pod kalahari-0 --wait >/dev/null
+  kubectl -n messaging rollout status statefulset/kalahari --timeout=$T >/dev/null
+}
+toml=$(kubectl -n messaging get configmap kalahari -o jsonpath='{.data.kalahari\.toml}')
+printf '%s\n\n[[users]]\nname = "shop-late"\npassword = "the-files-password"\nroles = ["legacy"]\n' "$toml" | restart_broker
+cond kalahariuser/late shop Conflict
+for _ in $(seq 1 15); do kubectl -n shop get secret late-kalahari >/dev/null 2>&1 || break; sleep 2; done
+kubectl -n shop get secret late-kalahari >/dev/null 2>&1 && fail "a user now in conflict with the file kept its Secret"
+kubectl -n shop apply -f - <<'YAML' >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: { name: late-app, namespace: shop }
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: eclipse-mosquitto:2
+      command: [sh, -c, 'echo "$username"; sleep 3600']
+      envFrom: [{ secretRef: { name: late-kalahari } }]
+YAML
+kubectl -n shop wait pod/late-app --timeout=$T \
+  --for=jsonpath='{.status.containerStatuses[0].state.waiting.reason}'=CreateContainerConfigError >/dev/null \
+  || fail "the pod using the Secret of a user in conflict is not in CreateContainerConfigError"
+echo "ok: the file took shop-late: Conflict, its Secret removed, the pod in CreateContainerConfigError"
+printf '%s\n' "$toml" | restart_broker
+cond kalahariuser/late shop Ready
+kubectl -n shop wait pod/late-app --for=jsonpath='{.status.phase}'=Running --timeout=$T >/dev/null \
+  || fail "the pod did not start once the conflict cleared"
+echo "ok: the file let shop-late go: Ready, its Secret written, the pod started"
+kubectl -n shop delete pod late-app --wait=false >/dev/null
+kubectl -n shop delete kalahariuser legacy late --wait --timeout=$T
+
 step "policy: a namespace without one is refused"
 kubectl create namespace rogue --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f - <<'YAML'
