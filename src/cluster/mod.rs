@@ -6,7 +6,7 @@ pub mod controller;
 
 use std::collections::BTreeMap;
 
-use k8s_openapi::api::core::v1::{Affinity, ResourceRequirements, Toleration};
+use k8s_openapi::api::core::v1::{Affinity, ResourceRequirements, Toleration, Volume, VolumeMount};
 use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -126,6 +126,16 @@ pub struct KalahariClusterSpec {
     pub affinity: Option<Affinity>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pod_annotations: BTreeMap<String, String>,
+    /// Volumes added to each broker pod, as in a pod spec: the files an
+    /// interceptor's `component` names (a ConfigMap, an image volume…).
+    /// `config`, `tls` and `data` are the operator's names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_volumes: Vec<Volume>,
+    /// Where the broker's container mounts them, as in a container spec.
+    /// Not on the operator's paths (`/etc/kalahari`, `/etc/kalahari-tls`,
+    /// `/var/lib/kalahari`) nor under them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_volume_mounts: Vec<VolumeMount>,
     /// Paused: the operator changes nothing of the deployment.
     #[serde(default)]
     pub paused: bool,

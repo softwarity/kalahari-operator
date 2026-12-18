@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `KalahariCluster`: `spec.extraVolumes` and `spec.extraVolumeMounts`
+  (standard pod volumes and container mounts) added to each broker pod,
+  for the components of interceptors (a ConfigMap, an image volume…). The
+  operator's volume names and paths are refused (`Invalid`).
 - `KalahariBroker`: a Kalahari broker the operator declares objects in (its
   admin API, credentials, CA, the host clients connect to).
 - `KalahariAddress`: an address with its queues and settings (dead letters,

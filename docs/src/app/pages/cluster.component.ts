@@ -93,6 +93,46 @@ import type { Row } from './table';
       <code>Paused</code>.
     </p>
 
+    <h3 id="interceptors">Interceptors: their components in the pods</h3>
+
+    <p>
+      An interceptor is a WebAssembly component (a <code>.wasm</code> file) the broker reads from a
+      path. <code>extraVolumes</code> and <code>extraVolumeMounts</code> (standard pod volumes and
+      container mounts) bring the file into each broker pod; <code>config</code> declares the
+      interceptor with that path. The names <code>config</code>, <code>tls</code> and
+      <code>data</code>, and the paths <code>/etc/kalahari</code>, <code>/etc/kalahari-tls</code> and
+      <code>/var/lib/kalahari</code>, are the operator's: a spec reusing them is refused
+      (<code>Invalid</code>). Changing these fields changes the pods' template: the pods restart one
+      at a time, as for a new image.
+    </p>
+
+    <p>
+      From a ConfigMap (<code>binaryData</code>, 1 MiB at most). A new version applied to the
+      ConfigMap reaches the running pods (within about a minute) and each broker loads it without a
+      restart; mount the directory, never with <code>subPath</code>, which Kubernetes never updates.
+    </p>
+
+    <app-code lang="bash" [code]="interceptorsConfigMap" />
+
+    <app-code lang="yaml" [code]="interceptorsCluster" />
+
+    <p>
+      From an image volume: the component packaged as an OCI image (<code>FROM scratch</code>,
+      <code>COPY guard.wasm /guard.wasm</code>), mounted read-only. Image volumes are stable since
+      Kubernetes 1.36 (beta from 1.33 behind the <code>ImageVolume</code> feature gate) and need a
+      container runtime that supports them. A new version is a new <code>reference</code>: the pods
+      restart one at a time.
+    </p>
+
+    <app-code lang="yaml" [code]="interceptorsImage" />
+
+    <p>
+      A <code>sha256</code> in the interceptor's TOML pins the component: another content is refused.
+      Each broker's <code>GET /api/v1/config</code> lists the interceptors running with the SHA-256 of
+      their component. Writing, providing and updating components:
+      <a href="https://softwarity.github.io/kalahari/#/interceptors">the broker's interceptor documentation</a>.
+    </p>
+
     <h3 id="consistency">Declared objects across nodes</h3>
 
     <p>
@@ -162,6 +202,7 @@ spec:
     ['config', '', 'TOML added to kalahari.toml (address settings, [[security]]\u2026).'],
     ['service', 'ClusterIP', 'type, annotations.'],
     ['resources, nodeSelector, tolerations, affinity, podAnnotations', '', 'The pods\u2019.'],
+    ['extraVolumes, extraVolumeMounts', '', 'Volumes added to the pods and mounted in the broker\u2019s container: interceptor components, for instance.'],
     ['paused', 'false', 'The operator changes nothing of the deployment.'],
     ['tenancy.allowedNamespaces', '', 'Namespaces that declare in it without a tenancy policy; written to its KalahariBroker.'],
   ];
@@ -173,6 +214,41 @@ spec:
     ['raft', '7000', 'Between the nodes, mutual TLS.'],
     ['amqp, mqtt', '5672, 1883', 'Only with plainListeners: true.'],
   ];
+
+  protected readonly interceptorsConfigMap = `kubectl -n messaging create configmap interceptors --from-file=guard.wasm \\
+  --dry-run=client -o yaml | kubectl apply -f -`;
+
+  protected readonly interceptorsCluster = `apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariCluster
+metadata:
+  name: kalahari
+  namespace: messaging
+spec:
+  extraVolumes:
+    - name: interceptors
+      configMap: { name: interceptors }
+  extraVolumeMounts:
+    - { name: interceptors, mountPath: /opt/interceptors, readOnly: true }
+  config: |
+    [[interceptors]]
+    name = "guard"
+    component = "/opt/interceptors/guard.wasm"
+    addresses = ["orders.#"]
+    settings = { require = "source" }`;
+
+  protected readonly interceptorsImage = `spec:
+  extraVolumes:
+    - name: guard
+      image:
+        reference: registry.example.com/interceptors/guard:1.2.0
+        pullPolicy: IfNotPresent
+  extraVolumeMounts:
+    - { name: guard, mountPath: /opt/guard, readOnly: true }
+  config: |
+    [[interceptors]]
+    name = "guard"
+    component = "/opt/guard/guard.wasm"
+    addresses = ["orders.#"]`;
 
   protected readonly mount = `      containers:
         - name: api

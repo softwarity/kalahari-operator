@@ -434,6 +434,49 @@ fn container_ports(plain: bool) -> Vec<Value> {
         .collect()
 }
 
+/// The volumes and mounts the operator makes: the extra ones may not take
+/// their names or paths.
+const OWN_VOLUMES: [&str; 3] = ["config", "tls", "data"];
+
+/// Why `spec.extraVolumes` / `spec.extraVolumeMounts` cannot be applied,
+/// if they cannot.
+pub fn extra_volumes_refused(o: &KalahariCluster) -> Option<String> {
+    let s = &o.spec;
+    let mut names = std::collections::BTreeSet::new();
+    for v in &s.extra_volumes {
+        if OWN_VOLUMES.contains(&v.name.as_str()) {
+            return Some(format!(
+                "spec.extraVolumes: {} is the operator's volume",
+                v.name
+            ));
+        }
+        if !names.insert(v.name.as_str()) {
+            return Some(format!("spec.extraVolumes: {} is named twice", v.name));
+        }
+    }
+    for m in &s.extra_volume_mounts {
+        if !names.contains(m.name.as_str()) {
+            return Some(format!(
+                "spec.extraVolumeMounts: {} is not in spec.extraVolumes",
+                m.name
+            ));
+        }
+        let path = m.mount_path.trim_end_matches('/');
+        for own in [CONFIG, TLS, DATA] {
+            if path == own
+                || path.starts_with(&format!("{own}/"))
+                || own.starts_with(&format!("{path}/"))
+            {
+                return Some(format!(
+                    "spec.extraVolumeMounts: {} overlaps the operator's {own}",
+                    m.mount_path
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The StatefulSet, at `replicas` pods.
 fn statefulset(o: &KalahariCluster, image: &str, replicas: i32) -> Value {
     let name = o.name_any();
@@ -449,6 +492,11 @@ fn statefulset(o: &KalahariCluster, image: &str, replicas: i32) -> Value {
         json!({ "name": "config", "configMap": { "name": format!("{name}-config") } }),
         json!({ "name": "tls", "secret": { "secretName": tls_secret(&name) } }),
     ];
+    volumes.extend(
+        s.extra_volumes
+            .iter()
+            .map(|v| serde_json::to_value(v).unwrap_or_default()),
+    );
     let mut claims = Vec::new();
     if storage.ephemeral {
         volumes.push(json!({ "name": "data", "emptyDir": {} }));
@@ -487,6 +535,13 @@ fn statefulset(o: &KalahariCluster, image: &str, replicas: i32) -> Value {
             "capabilities": { "drop": ["ALL"] },
         },
     });
+    if let Some(mounts) = container["volumeMounts"].as_array_mut() {
+        mounts.extend(
+            s.extra_volume_mounts
+                .iter()
+                .map(|m| serde_json::to_value(m).unwrap_or_default()),
+        );
+    }
     if let Some(p) = &s.image_pull_policy {
         container["imagePullPolicy"] = p.clone().into();
     }
@@ -618,6 +673,9 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
         .image
         .clone()
         .unwrap_or_else(|| ctx.default_image.clone());
+    if let Some(why) = extra_volumes_refused(o) {
+        return Err(Error::Invalid(why));
+    }
     let sts_api: Api<StatefulSet> = Api::namespaced(ctx.client.clone(), &namespace);
     let pods_api: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
     ensure_admin_secret(o, ctx).await?;
@@ -845,6 +903,8 @@ mod tests {
                 tolerations: vec![],
                 affinity: None,
                 pod_annotations: Default::default(),
+                extra_volumes: vec![],
+                extra_volume_mounts: vec![],
                 paused: false,
                 tenancy: None,
             },
@@ -930,6 +990,94 @@ mod tests {
             names(&container_ports(true)),
             ["amqps", "mqtts", "amqp", "mqtt", "admin", "raft"]
         );
+    }
+
+    /// Extra volumes reach the pod and its broker container, after the
+    /// operator's own; one on the operator's names or paths is refused.
+    #[test]
+    fn extra_volumes_are_mounted_in_the_broker_pod() {
+        let mut c = cluster(1);
+        c.spec.extra_volumes = vec![
+            serde_json::from_value(json!({
+                "name": "interceptors",
+                "configMap": { "name": "interceptors" },
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "name": "guard",
+                "image": { "reference": "registry.example.com/guard:1.0", "pullPolicy": "IfNotPresent" },
+            }))
+            .unwrap(),
+        ];
+        c.spec.extra_volume_mounts = vec![
+            serde_json::from_value(json!({ "name": "interceptors", "mountPath": "/opt/interceptors", "readOnly": true }))
+                .unwrap(),
+            serde_json::from_value(json!({ "name": "guard", "mountPath": "/opt/guard", "readOnly": true }))
+                .unwrap(),
+        ];
+        assert_eq!(extra_volumes_refused(&c), None);
+        let sts = statefulset(&c, "kalahari:test", 1);
+        let pod = &sts["spec"]["template"]["spec"];
+        let names = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(&pod["volumes"]),
+            ["config", "tls", "interceptors", "guard"]
+        );
+        assert_eq!(pod["volumes"][2]["configMap"]["name"], "interceptors");
+        assert_eq!(
+            pod["volumes"][3]["image"]["reference"],
+            "registry.example.com/guard:1.0"
+        );
+        let mounts = &pod["containers"][0]["volumeMounts"];
+        assert_eq!(
+            names(mounts),
+            ["config", "tls", "data", "interceptors", "guard"]
+        );
+        assert_eq!(mounts[3]["mountPath"], "/opt/interceptors");
+        assert_eq!(mounts[3]["readOnly"], true);
+        // Without any: the pod as before.
+        let plain = statefulset(&cluster(1), "kalahari:test", 1);
+        assert_eq!(
+            names(&plain["spec"]["template"]["spec"]["volumes"]),
+            ["config", "tls"]
+        );
+
+        let refused = |f: &dyn Fn(&mut KalahariCluster)| {
+            let mut c = c.clone();
+            f(&mut c);
+            extra_volumes_refused(&c).expect("refused")
+        };
+        assert!(
+            refused(&|c| c.spec.extra_volumes[0].name = "data".into())
+                .contains("operator's volume")
+        );
+        assert!(
+            refused(&|c| c.spec.extra_volumes[1].name = "interceptors".into())
+                .contains("named twice")
+        );
+        assert!(
+            refused(&|c| c.spec.extra_volume_mounts[0].name = "x".into())
+                .contains("not in spec.extraVolumes")
+        );
+        for path in [
+            "/etc/kalahari",
+            "/etc/kalahari/interceptors",
+            "/var/lib",
+            "/etc/kalahari-tls/",
+        ] {
+            let p = path.to_owned();
+            assert!(
+                refused(&|c| c.spec.extra_volume_mounts[0].mount_path = p.clone())
+                    .contains("overlaps"),
+                "{path}"
+            );
+        }
     }
 
     #[test]
