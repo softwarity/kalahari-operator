@@ -1,10 +1,11 @@
 import { Component } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { CodeComponent } from '../code/code.component';
 import type { Row } from './table';
 
 @Component({
   selector: 'app-install',
-  imports: [CodeComponent],
+  imports: [CodeComponent, RouterLink],
   template: `
     <h2>Install</h2>
 
@@ -13,9 +14,8 @@ import type { Row } from './table';
     <app-code lang="bash" [code]="helm" />
 
     <p>
-      It installs the CRDs, one replica of the operator (image
-      <code>docker.io/softwarity/kalahari-operator</code>, linux/amd64 and linux/arm64, non-root, read-only
-      root file system) and its RBAC.
+      It installs the CRDs, the operator (image <code>docker.io/softwarity/kalahari-operator</code>,
+      linux/amd64 and linux/arm64, non-root, read-only root file system) and its RBAC.
     </p>
 
     <table>
@@ -26,6 +26,18 @@ import type { Row } from './table';
         }
       </tbody>
     </table>
+
+    <h3>Several replicas</h3>
+
+    <p>
+      The replicas elect a leader with a <code>coordination.k8s.io</code> Lease of the release's
+      namespace (named like the release): only the one holding it reconciles, the others wait. The
+      leader renews it every 5 seconds; a leader that dies is replaced once the lease expires (15
+      seconds), one that stops (a rollout, a drain) releases it and another takes over at once. A
+      leader that cannot renew it for 10 seconds stops and is restarted as a follower.
+    </p>
+
+    <app-code lang="bash" [code]="leader" />
 
     <h3>Its rights</h3>
 
@@ -59,8 +71,16 @@ import type { Row } from './table';
     <app-code lang="bash" [code]="check" />
 
     <p>
-      Deploying the broker itself with the operator is coming later; until then, run Kalahari as any
-      StatefulSet (see Kalahari's <a href="https://softwarity.github.io/kalahari/" target="_blank" rel="noopener">documentation</a>).
+      With <code>clientTls</code>, clients connect with TLS: users' Secrets get <code>amqps://</code>
+      and <code>mqtts://</code> URLs and the CA bundle as <code>ca.crt</code> &mdash; the one
+      <code>clientTls.ca</code> names, else the admin API's <code>ca</code>; neither, no
+      <code>ca.crt</code> (the system's roots).
+    </p>
+
+    <p>
+      Run Kalahari as any StatefulSet (see Kalahari's
+      <a href="https://softwarity.github.io/kalahari/" target="_blank" rel="noopener">documentation</a>),
+      or let the operator deploy it: <a routerLink="/cluster">deployed brokers</a>.
     </p>
   `,
 })
@@ -72,9 +92,13 @@ export class InstallComponent {
   protected readonly values: Row[] = [
     ['image.repository', 'docker.io/softwarity/kalahari-operator', 'The operator\u2019s image.'],
     ['image.tag', 'the chart\u2019s appVersion', ''],
+    ['replicas', '1', 'The operator\u2019s replicas: one leads, the others stand by.'],
+    ['leaderElection.enabled', 'true', 'The leader\u2019s Lease. Off only with one replica (the chart refuses more).'],
     ['resyncSeconds', '300', 'Every resource is declared again this often.'],
     ['logLevel', 'info,kube=warn', 'RUST_LOG filter.'],
     ['resources', '20m / 32Mi requested', 'The operator\u2019s pod.'],
+    ['cluster.enabled', 'false', 'KalahariCluster: brokers deployed by the operator, and the rights they need.'],
+    ['cluster.defaultImage', 'the operator\u2019s release', 'The broker image of a KalahariCluster that names none.'],
   ];
 
   protected readonly rbac: Row[] = [
@@ -82,6 +106,7 @@ export class InstallComponent {
     ['their status', 'get, patch, update', 'Conditions.'],
     ['secrets', 'get, create, patch', 'The broker\u2019s credentials (read by name), users\u2019 Secrets (written). No list, no watch.'],
     ['namespaces', 'get', 'Labels, for the tenancy policies\u2019 namespaceSelector.'],
+    ['leases (its namespace)', 'create; get, update its own', 'Leader election.'],
   ];
 
   protected readonly broker = `apiVersion: v1
@@ -99,8 +124,15 @@ spec:
   credentialsSecret: kalahari-operator
   ca: { name: kalahari-tls, key: ca.crt }   # the admin API's CA (PEM)
   host: kalahari.messaging.svc              # written to users' Secrets
-  amqpPort: 5672
-  mqttPort: 1883`;
+  amqpPort: 5671
+  mqttPort: 8883
+  clientTls: {}                             # TLS listeners: users' Secrets get ca (above) as ca.crt
+  # clientTls: { ca: { name: listeners-ca, key: ca.crt } }   # when their CA is another`;
+
+  protected readonly leader = `helm upgrade kalahari-operator oci://registry-1.docker.io/softwarity/kalahari-operator-chart \\
+  --namespace kalahari-system --reuse-values --set replicas=2
+kubectl -n kalahari-system get lease kalahari-operator -o jsonpath='{.spec.holderIdentity}'
+# kalahari-operator-7d9c6b5f4-x2lqp`;
 
   protected readonly check = `kubectl -n messaging get kalaharibroker kalahari
 # NAME       ADMIN                                 READY   INSTANCE

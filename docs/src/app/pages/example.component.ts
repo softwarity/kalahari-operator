@@ -27,7 +27,9 @@ import { CodeComponent } from '../code/code.component';
       <tbody>
         <tr><td><code>username</code>, <code>password</code></td><td>The credentials (32 random letters and digits, kept as long as the Secret is).</td></tr>
         <tr><td><code>host</code>, <code>amqpPort</code>, <code>mqttPort</code></td><td>Where to connect, from the <code>KalahariBroker</code>.</td></tr>
-        <tr><td><code>amqpUrl</code>, <code>mqttUrl</code></td><td><code>amqp://user:password&#64;host:port</code>, ready for a client.</td></tr>
+        <tr><td><code>amqpUrl</code>, <code>mqttUrl</code></td><td><code>amqp://user:password&#64;host:port</code> (<code>amqps://</code>, <code>mqtts://</code> with TLS), ready for a client.</td></tr>
+        <tr><td><code>tls</code></td><td><code>true</code> when clients connect with TLS (the broker's <code>clientTls</code>).</td></tr>
+        <tr><td><code>ca.crt</code></td><td>With TLS, the CA bundle (PEM) to verify the broker with; mount it as a file.</td></tr>
       </tbody>
     </table>
 

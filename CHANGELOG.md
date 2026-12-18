@@ -10,7 +10,9 @@
   `DeleteIfEmpty` by default, `Delete`).
 - `KalahariUser`: a user with a generated password written to a Secret the
   service mounts (username, password, host, ports, URLs), or a client
-  certificate subject; resource limits.
+  certificate subject; resource limits. With the broker's `clientTls`, the
+  Secret holds `amqps://` and `mqtts://` URLs and the CA bundle (`ca.crt`)
+  clients verify the broker with.
 - `KalahariPermission`: `send`, `consume`, `browse`, `manage` and the queue
   and address permissions on address patterns, for users of the namespace.
 - `KalahariTenancyPolicy` (cluster-scoped): which namespaces may declare
@@ -23,8 +25,15 @@
   periodically; finalizers remove them; orphans are cleaned up.
 - An address or user claimed by two resources stays with the older one; the
   other reports `Conflict`.
+- Leader election: several replicas of the operator (the chart's
+  `replicas`), only the holder of a `coordination.k8s.io` Lease reconciling;
+  a follower takes over when the leader dies (15 s) or stops (at once).
+- In a Kalahari cluster, declared objects reach the other nodes
+  asynchronously: `Ready` means the broker accepted them (documented).
 - Helm chart (`oci://registry-1.docker.io/softwarity/kalahari-operator-chart`)
   and image (`docker.io/softwarity/kalahari-operator`, linux/amd64 and
   linux/arm64, non-root, distroless).
 - `KalahariCluster` (behind the `cluster` build feature and the chart's
-  `cluster.enabled`, off by default): a broker deployed by the operator.
+  `cluster.enabled`, off by default): a broker deployed by the operator. Its
+  listeners are TLS only (AMQPS 5671, MQTTS 8883) unless `plainListeners`
+  adds the plain ones; its users' Secrets carry the cluster's CA.

@@ -43,6 +43,7 @@ export class AppComponent {
     { path: '/reference', label: 'Reference', icon: 'list_alt' },
     { path: '/tenancy', label: 'Tenancy', icon: 'shield' },
     { path: '/deletion', label: 'Deletion', icon: 'delete_sweep' },
+    { path: '/cluster', label: 'Deployed brokers', icon: 'dns' },
     { path: '/troubleshooting', label: 'Troubleshooting', icon: 'build' },
   ];
 }

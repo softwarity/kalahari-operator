@@ -28,9 +28,14 @@ helm install kalahari-operator oci://registry-1.docker.io/softwarity/kalahari-op
   --namespace kalahari-system --create-namespace
 ```
 
-The chart installs the CRDs, the operator (one replica, non-root, read-only
-root file system) and its RBAC: its own resources, Secrets by name (no list
-or watch), namespaces' labels.
+The chart installs the CRDs, the operator (non-root, read-only root file
+system) and its RBAC: its own resources, Secrets by name (no list or watch),
+namespaces' labels, the Lease of its namespace.
+
+`--set replicas=2` (or more) for high availability: the replicas elect a
+leader with a `coordination.k8s.io` Lease, and only the leader reconciles; a
+leader that dies is replaced within about 15 seconds, one that stops releases
+the lease at once.
 
 ## Use
 
@@ -46,6 +51,9 @@ spec:
   credentialsSecret: kalahari-operator        # username/password, or token
   ca: { name: kalahari-tls, key: ca.crt }
   host: kalahari.messaging.svc
+  amqpPort: 5671
+  mqttPort: 8883
+  clientTls: {}                               # users' Secrets: amqps/mqtts URLs, ca.crt
 ---
 apiVersion: kalahari.softwarity.io/v1alpha1
 kind: KalahariTenancyPolicy
@@ -98,6 +106,16 @@ Each resource reports `Ready`, `Conflict` (another resource, or the broker's
 own file, holds it) and `Error` (`PolicyRefused`, `BrokerNotFound`,
 `BrokerUnreachable`…).
 
+The user's Secret holds `username`, `password`, `host`, the ports and the
+URLs; with the broker's `clientTls`, `amqps://` and `mqtts://` URLs and the
+CA bundle (`ca.crt`) to verify the broker with.
+
+In a Kalahari cluster of several nodes, `Ready` means the node that answered
+the operator accepted the object; the other nodes apply it asynchronously,
+shortly after, and a client connected to one of them may be refused until
+then (it succeeds on reconnecting). See
+[declared objects across nodes](https://softwarity.github.io/kalahari-operator/cluster#consistency).
+
 The broker must be a Kalahari release whose admin API has declared objects
 (`/api/v1/declared`).
 
@@ -113,7 +131,9 @@ OPERATOR_IMAGE=… KALAHARI_IMAGE=… e2e/run.sh  # end to end, on a cluster mad
 
 `cargo build --no-default-features` builds the operator without
 `KalahariCluster` (brokers deployed by the operator, off in the chart by
-default).
+default: `cluster.enabled`). A `KalahariCluster`'s listeners are TLS only,
+AMQPS on 5671 and MQTTS on 8883; `plainListeners: true` adds plain AMQP and
+MQTT, for a network nothing untrusted reaches.
 
 ## Licence
 

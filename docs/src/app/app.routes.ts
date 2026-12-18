@@ -33,6 +33,11 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/deletion.component').then((m) => m.DeletionComponent),
   },
   {
+    path: 'cluster',
+    title: 'Deployed brokers · Kalahari operator',
+    loadComponent: () => import('./pages/cluster.component').then((m) => m.ClusterComponent),
+  },
+  {
     path: 'troubleshooting',
     title: 'Troubleshooting · Kalahari operator',
     loadComponent: () => import('./pages/troubleshooting.component').then((m) => m.TroubleshootingComponent),

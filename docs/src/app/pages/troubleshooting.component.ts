@@ -1,10 +1,11 @@
 import { Component } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { CodeComponent } from '../code/code.component';
 import type { Row } from './table';
 
 @Component({
   selector: 'app-troubleshooting',
-  imports: [CodeComponent],
+  imports: [CodeComponent, RouterLink],
   template: `
     <h2>Troubleshooting</h2>
 
@@ -36,14 +37,21 @@ import type { Row } from './table';
       <dt>Can the broker's file declare the same address?</dt>
       <dd>The file wins: the resource reports <code>Conflict</code> until one of them goes.</dd>
       <dt>Can I run two operators?</dt>
-      <dd>One replica per cluster: two would declare the same objects twice over.</dd>
+      <dd>One release per cluster, with as many replicas as you like (<code>replicas</code>): they elect
+        a leader with a Lease and only the leader reconciles. Two releases would declare the same
+        objects twice over.</dd>
+      <dt>The resource is Ready, yet a client is refused (unknown user, not authorized, no such address).</dt>
+      <dd>In a cluster of several nodes, the node that answered the operator has the object; the others
+        apply it shortly after. A client on another node meanwhile is refused, and succeeds once it
+        reconnects. See <a routerLink="/cluster" fragment="consistency">declared objects across nodes</a>.</dd>
     </dl>
   `,
 })
 export class TroubleshootingComponent {
   protected readonly look = `kubectl get kalahari -A                      # every resource of the category
 kubectl -n shop describe kalahariaddress orders  # its conditions, with messages
-kubectl -n kalahari-system logs deploy/kalahari-operator`;
+kubectl -n kalahari-system logs deploy/kalahari-operator
+kubectl -n kalahari-system get lease kalahari-operator         # which replica leads`;
 
   protected readonly reasons: Row[] = [
     ['PolicyRefused', 'Outside every tenancy policy of the namespace.', 'Ask for a policy, or change the address, user or pattern.'],
