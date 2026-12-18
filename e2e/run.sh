@@ -3,8 +3,9 @@
 #
 #   OPERATOR_IMAGE=kalahari-operator:e2e KALAHARI_IMAGE=softwarity/kalahari:x e2e/run.sh
 #
-# Both images must be pullable by the cluster (k3d image import). Uses the
-# current KUBECONFIG: run it on a cluster made for it.
+# Both images must be pullable by the cluster (k3d image import); the
+# clients' images (eclipse-mosquitto, node) are pulled. Uses the current
+# KUBECONFIG: run it on a cluster made for it. Needs openssl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${OPERATOR_IMAGE:?}" "${KALAHARI_IMAGE:?}"
@@ -13,6 +14,7 @@ step() { printf '\n=== %s\n' "$*"; }
 fail() { echo "FAILED: $*" >&2; diagnose; exit 1; }
 diagnose() {
   kubectl get kalaharibrokers,kalahariaddresses,kalahariusers,kalaharipermissions -A -o wide || true
+  kubectl -n messaging logs kalahari-0 --tail=30 || true
   kubectl -n kalahari-system logs -l app.kubernetes.io/name=kalahari-operator --tail=80 --prefix || true
 }
 cond() { # kind/name namespace condition reason-or-empty
@@ -36,6 +38,14 @@ client() { # a service's pod: subscribes, publishes, receives with the generated
   echo "ok: $1 sent and received $(kubectl -n shop logs job/"$1" | tail -1 | tr -d '\n' | head -c 40)"
 }
 
+amqps_client() { # job secret address: AMQP over TLS, the broker checked with the Secret's ca.crt
+  sed -e "s/__JOB__/$1/" -e "s/__NS__/shop/" -e "s/__SECRET__/$2/" -e "s/__ADDRESS__/$3/" -e "s/__TARGET__//" \
+    e2e/amqps-job.yaml | kubectl apply -f - >/dev/null
+  kubectl -n shop wait job/"$1" --for=condition=Complete --timeout=$T >/dev/null \
+    || { kubectl -n shop logs job/"$1" || true; fail "client $1"; }
+  echo "ok: $1: $(kubectl -n shop logs job/"$1" | tail -1)"
+}
+
 step "install: the chart (CRDs, RBAC, operator)"
 repo=${OPERATOR_IMAGE%:*}; tag=${OPERATOR_IMAGE##*:}
 helm upgrade --install kalahari-operator charts/kalahari-operator-chart -n kalahari-system --create-namespace \
@@ -49,10 +59,21 @@ first=$(leader)
 kubectl -n kalahari-system get pod "$first" >/dev/null || fail "the lease's holder ($first) is no pod"
 echo "ok: $first leads"
 
-step "a broker, and its KalahariBroker"
+step "a broker, and its KalahariBrokers: clients without TLS, and with"
+# The TLS listeners' certificate, signed by a private CA.
+tls=$(mktemp -d); trap 'rm -rf "$tls"' EXIT
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=e2e-ca -keyout "$tls/ca.key" -out "$tls/ca.crt" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj /CN=kalahari.messaging.svc -keyout "$tls/tls.key" -out "$tls/tls.csr" 2>/dev/null
+printf 'subjectAltName=DNS:kalahari.messaging.svc,DNS:kalahari.messaging.svc.cluster.local\nextendedKeyUsage=serverAuth\n' > "$tls/ext"
+openssl x509 -req -in "$tls/tls.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 2 \
+  -extfile "$tls/ext" -out "$tls/tls.crt" 2>/dev/null
+kubectl create namespace messaging --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n messaging create secret generic kalahari-tls --from-file="$tls/ca.crt" --from-file="$tls/tls.crt" \
+  --from-file="$tls/tls.key" --dry-run=client -o yaml | kubectl apply -f -
 sed "s#KALAHARI_IMAGE#$KALAHARI_IMAGE#" e2e/broker.yaml | kubectl apply -f -
 kubectl -n messaging rollout status statefulset/kalahari --timeout=$T
 cond kalaharibroker/kalahari messaging Ready
+cond kalaharibroker/kalahari-tls messaging Ready
 
 step "declare: a service's address, user and permission"
 kubectl apply -f e2e/shop.yaml
@@ -63,6 +84,36 @@ declared | grep -q '"max_consumers":4' || fail "its queue's maxConsumers not on 
 
 step "send and receive with the generated user"
 client send-receive-1
+
+step "a user of the TLS KalahariBroker: its Secret, and a client connecting with it"
+kubectl apply -f - <<'YAML'
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariUser
+metadata: { name: tls-app, namespace: shop }
+spec:
+  brokerRef: { name: kalahari-tls, namespace: messaging }
+  username: shop-tls
+---
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariPermission
+metadata: { name: tls-app, namespace: shop }
+spec:
+  brokerRef: { name: kalahari-tls, namespace: messaging }
+  users: [tls-app]
+  rules:
+    - addresses: ["shop.#"]
+      permissions: [send, consume]
+YAML
+for r in kalahariuser/tls-app kalaharipermission/tls-app; do cond "$r" shop Ready; done
+sk() { kubectl -n shop get secret "$1" -o jsonpath="{.data.${2//./\\.}}" | base64 -d; }
+[ "$(sk tls-app-kalahari tls)" = true ] || fail "the TLS user's Secret: tls is not true"
+sk tls-app-kalahari amqpUrl | grep -q '^amqps://shop-tls:.*@kalahari.messaging.svc:5671$' || fail "the TLS user's amqpUrl"
+sk tls-app-kalahari mqttUrl | grep -q '^mqtts://shop-tls:.*@kalahari.messaging.svc:8883$' || fail "the TLS user's mqttUrl"
+[ "$(sk tls-app-kalahari ca.crt)" = "$(cat "$tls/ca.crt")" ] || fail "the TLS user's Secret: ca.crt is not the CA"
+[ "$(sk app-kalahari tls)" = false ] || fail "the plain user's Secret: tls is not false"
+sk app-kalahari ca.crt | grep -q . && fail "the plain user's Secret has a ca.crt"
+echo "ok: the TLS user's Secret has amqps://, mqtts:// and the CA; the plain user's has neither"
+amqps_client amqps-1 tls-app-kalahari shop.orders
 
 step "conflict: another resource claims shop.events"
 kubectl apply -f - <<'YAML'
@@ -108,7 +159,7 @@ before=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 kubectl -n messaging delete pod kalahari-0 --wait
 kubectl -n messaging rollout status statefulset/kalahari --timeout=$T
 back() { local d; d=$(declared 2>/dev/null) || return 1
-  for n in shop-app shop.orders shop.events shop.app.0.0; do
+  for n in shop-app shop-tls shop.orders shop.events shop.app.0.0; do
     echo "$d" | grep -q "\"name\":\"$n\"" || return 1; done; }
 for i in $(seq 1 60); do back && break; sleep 2; done
 back || fail "not everything declared again after the broker's loss: $(declared)"
@@ -116,6 +167,7 @@ after=$(admin /api/v1/config | sed 's/.*"instance":{\([^}]*\)}.*/\1/')
 [ "$before" != "$after" ] || fail "the broker's instance did not change"
 echo "ok: instance $before -> $after, declared again"
 client send-receive-2
+amqps_client amqps-2 tls-app-kalahari shop.orders
 
 step "leader election: the leader's pod goes, the other replica takes over"
 kubectl -n kalahari-system delete pod "$first" --wait
@@ -126,13 +178,13 @@ echo "ok: $l leads"
 step "delete: the resources go, and so do their objects on the broker"
 kubectl -n shop delete kalahariaddress events-again outside --wait --timeout=$T
 kubectl -n rogue delete kalahariaddress steal --wait --timeout=$T
-kubectl -n shop delete kalaharipermission app --wait --timeout=$T
-kubectl -n shop delete kalahariuser app --wait --timeout=$T
+kubectl -n shop delete kalaharipermission app tls-app --wait --timeout=$T
+kubectl -n shop delete kalahariuser app tls-app --wait --timeout=$T
 kubectl -n shop delete kalahariaddress events orders --wait --timeout=$T
 out=$(declared)
 echo "$out" | grep -q '"owner"' && fail "objects left on the broker: $out"
-kubectl -n shop get secret app-kalahari >/dev/null 2>&1 && {
-  sleep 5; kubectl -n shop get secret app-kalahari >/dev/null 2>&1 && fail "the user's Secret is left"; }
+for u in app tls-app; do kubectl -n shop get secret $u-kalahari >/dev/null 2>&1 && {
+  sleep 5; kubectl -n shop get secret $u-kalahari >/dev/null 2>&1 && fail "the user's Secret $u-kalahari is left"; }; done
 echo "ok: nothing left on the broker"
 
 printf '\nE2E PASSED\n'

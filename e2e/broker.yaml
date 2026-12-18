@@ -1,6 +1,8 @@
 # A Kalahari broker deployed as any StatefulSet (not by the operator), its
 # data in an emptyDir: deleting the pod loses its state, as a restore or a
-# new volume would. KALAHARI_IMAGE is replaced by run.sh.
+# new volume would. Plain listeners, and TLS ones whose certificate (Secret
+# kalahari-tls, made by run.sh) a private CA signs. KALAHARI_IMAGE is
+# replaced by run.sh.
 apiVersion: v1
 kind: Namespace
 metadata: { name: messaging }
@@ -29,6 +31,17 @@ data:
     protocol = "mqtt"
     allow_plain_without_tls = true
 
+    [[listeners]]
+    name = "amqps"
+    bind = "0.0.0.0:5671"
+    tls = { cert = "/etc/kalahari-tls/tls.crt", key = "/etc/kalahari-tls/tls.key" }
+
+    [[listeners]]
+    name = "mqtts"
+    bind = "0.0.0.0:8883"
+    protocol = "mqtt"
+    tls = { cert = "/etc/kalahari-tls/tls.crt", key = "/etc/kalahari-tls/tls.key" }
+
     [admin]
     bind = "0.0.0.0:8161"
     allow_plain_without_tls = true
@@ -56,13 +69,15 @@ spec:
           env:
             - { name: KALAHARI_USER, valueFrom: { secretKeyRef: { name: kalahari-admin, key: username } } }
             - { name: KALAHARI_PASSWORD, valueFrom: { secretKeyRef: { name: kalahari-admin, key: password } } }
-          ports: [{ containerPort: 5672 }, { containerPort: 1883 }, { containerPort: 8161 }]
+          ports: [{ containerPort: 5672 }, { containerPort: 1883 }, { containerPort: 5671 }, { containerPort: 8883 }, { containerPort: 8161 }]
           readinessProbe: { httpGet: { path: /health, port: 8161 }, periodSeconds: 2 }
           volumeMounts:
             - { name: config, mountPath: /etc/kalahari, readOnly: true }
+            - { name: tls, mountPath: /etc/kalahari-tls, readOnly: true }
             - { name: data, mountPath: /var/lib/kalahari }
       volumes:
         - { name: config, configMap: { name: kalahari } }
+        - { name: tls, secret: { secretName: kalahari-tls } }
         - { name: data, emptyDir: {} }
 ---
 apiVersion: v1
@@ -73,6 +88,8 @@ spec:
   ports:
     - { name: amqp, port: 5672 }
     - { name: mqtt, port: 1883 }
+    - { name: amqps, port: 5671 }
+    - { name: mqtts, port: 8883 }
     - { name: admin, port: 8161 }
 ---
 apiVersion: kalahari.softwarity.io/v1alpha1
@@ -82,3 +99,17 @@ spec:
   adminUrl: http://kalahari.messaging.svc:8161
   credentialsSecret: kalahari-admin
   host: kalahari.messaging.svc
+---
+# The same broker, its clients connecting with TLS: users' Secrets get
+# amqps:// and mqtts:// URLs and the CA (ca.crt).
+apiVersion: kalahari.softwarity.io/v1alpha1
+kind: KalahariBroker
+metadata: { name: kalahari-tls, namespace: messaging }
+spec:
+  adminUrl: http://kalahari.messaging.svc:8161
+  credentialsSecret: kalahari-admin
+  host: kalahari.messaging.svc
+  amqpPort: 5671
+  mqttPort: 8883
+  clientTls:
+    ca: { name: kalahari-tls, key: ca.crt }

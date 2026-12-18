@@ -1,0 +1,56 @@
+# A service connecting with AMQP over TLS, as its generated Secret says:
+# the broker's certificate checked against the Secret's ca.crt for the
+# host it names (or __TARGET__, one node of a cluster). It receives what it
+# sends to __ADDRESS__. The __…__ placeholders are replaced by the scripts.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: __JOB__, namespace: __NS__ }
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: client
+          image: node:lts-alpine
+          envFrom: [{ secretRef: { name: __SECRET__ } }]
+          env:
+            - { name: ADDRESS, value: "__ADDRESS__" }
+            - { name: TARGET, value: "__TARGET__" }
+          volumeMounts: [{ name: secret, mountPath: /secret, readOnly: true }]
+          workingDir: /tmp
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -e
+              [ "$tls" = true ] || { echo "tls is $tls in the Secret"; exit 1; }
+              case "$amqpUrl" in amqps://*) ;; *) echo "amqpUrl is not amqps"; exit 1;; esac
+              npm install --silent --no-audit --no-fund rhea@3.0.5 >/dev/null
+              exec node -e '
+                const rhea = require("rhea"), fs = require("fs");
+                const host = process.env.TARGET || process.env.host;
+                const body = "hello over amqps from " + process.env.username;
+                setTimeout(() => { console.error("timed out"); process.exit(1); }, 60000);
+                const c = rhea.connect({
+                  transport: "tls", host, port: Number(process.env.amqpPort),
+                  ca: [fs.readFileSync("/secret/ca.crt")], servername: host,
+                  username: process.env.username, password: process.env.password,
+                  reconnect: false,
+                });
+                let sent = false;
+                c.on("receiver_open", () => c.open_sender(process.env.ADDRESS));
+                c.on("sendable", (ctx) => { if (!sent) { sent = true; ctx.sender.send({ body }); } });
+                let got = false;
+                // Accepted, then closed: the queue is left empty.
+                c.on("message", (ctx) => {
+                  ctx.delivery.accept();
+                  if (ctx.message.body === body) { got = true; console.log(body); ctx.connection.close(); }
+                });
+                c.on("connection_close", () => process.exit(got ? 0 : 1));
+                c.on("error", (e) => { console.error(e && e.message || e); process.exit(1); });
+                c.on("disconnected", (ctx) => { if (got) process.exit(0); console.error("disconnected:", ctx.error && ctx.error.message); process.exit(1); });
+                c.open_receiver(process.env.ADDRESS);
+              '
+      volumes:
+        - { name: secret, secret: { secretName: __SECRET__ } }

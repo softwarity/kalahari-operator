@@ -127,6 +127,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- crds --core                      # the CRDs, as in the chart
 docker build -t kalahari-operator:dev .       # the image
 OPERATOR_IMAGE=… KALAHARI_IMAGE=… e2e/run.sh  # end to end, on a cluster made for it (k3d)
+OPERATOR_IMAGE=… KALAHARI_IMAGE=… KALAHARI_IMAGE_NEXT=… e2e/cluster.sh  # KalahariCluster end to end
 ```
 
 `cargo build --no-default-features` builds the operator without
