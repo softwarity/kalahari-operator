@@ -11,6 +11,14 @@
   `DELETE /api/v1/cluster/nodes/<name>`); their client addresses are those
   they announce. The pods' and Services' port `raft` is named `cluster`.
   Needs a broker that names its cluster nodes.
+- `KalahariCluster`: a rolling upgrade drains each node before restarting
+  its pod (`POST /api/v1/cluster/nodes/<name>/drain`): its partitions are
+  led by the others while the cluster is whole, and its pod is restarted
+  once it leads none. Back with the new template and ready, it is
+  undrained before the next pod. The node being drained is named in the
+  annotation `kalahari.softwarity.io/draining`; a node drained by hand is
+  never undrained by the operator. A drain the broker refuses (a majority
+  drained already) restarts the pod all the same.
 - `kalahari-chart`, the broker's Helm chart
   (`oci://registry-1.docker.io/softwarity/kalahari-chart`, and its package
   attached to each GitHub release): one Kalahari broker, `configToml` (raw

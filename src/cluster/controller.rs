@@ -793,10 +793,74 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
         })
         .collect();
     outdated.sort_by_key(|p| -ordinal(p));
+    // In a cluster, a node is drained before its pod is restarted (its
+    // partitions led by the others while the cluster is whole), then
+    // undrained once back with the new template.
+    let drained_here = o.annotations().get(DRAINING).cloned();
+    if clustered && let Some(node) = &drained_here {
+        let back = pods.iter().any(|p| {
+            p.name_any() == *node
+                && ready(p)
+                && p.labels().get("controller-revision-hash") == Some(&revision)
+        });
+        let gone = ordinal_of(node).is_none_or(|i| i >= nodes);
+        if back || gone {
+            let admin = service_admin().await?;
+            if !gone {
+                admin.drain(node, false).await?;
+                tracing::info!(cluster = %name, %node, "upgraded: node undrained");
+            }
+            set_draining(o, ctx, None).await?;
+            return Ok(Progress {
+                phase: "Upgrading",
+                outcome: Outcome::Failed("Upgrading", format!("{node} upgraded, undrained")),
+                members: nodes,
+            });
+        }
+    }
     if let Some(p) = outdated.first()
         && !revision.is_empty()
     {
-        tracing::info!(cluster = %name, pod = %p.name_any(), "upgrading: pod restarted with the new template");
+        let node = p.name_any();
+        if clustered {
+            let admin = service_admin().await?;
+            let state = admin.cluster().await?;
+            match member_state(&state, &node) {
+                Some((false, _)) if drained_here.is_none() => {
+                    set_draining(o, ctx, Some(&node)).await?;
+                    match admin.drain(&node, true).await {
+                        Ok(_) => {
+                            tracing::info!(cluster = %name, %node, "upgrading: node drained first");
+                            return Ok(Progress {
+                                phase: "Upgrading",
+                                outcome: Outcome::Failed(
+                                    "Upgrading",
+                                    format!("draining {node} before its restart"),
+                                ),
+                                members: nodes,
+                            });
+                        }
+                        // Refused (a majority drained by hand): restarted
+                        // all the same, its leads handed over as it stops.
+                        Err(e) => {
+                            tracing::warn!(cluster = %name, %node, error = %e, "node not drained; restarted all the same");
+                        }
+                    }
+                }
+                Some((true, leads)) if leads > 0 => {
+                    return Ok(Progress {
+                        phase: "Upgrading",
+                        outcome: Outcome::Failed(
+                            "Upgrading",
+                            format!("{node} draining: it still leads {leads} partition(s)"),
+                        ),
+                        members: nodes,
+                    });
+                }
+                _ => {}
+            }
+        }
+        tracing::info!(cluster = %name, pod = %node, "upgrading: pod restarted with the new template");
         pods_api
             .delete(&p.name_any(), &DeleteParams::default())
             .await?;
@@ -814,6 +878,41 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
         outcome: Outcome::Ready(format!("{nodes} node(s) running {image}")),
         members: nodes,
     })
+}
+
+/// The annotation naming the node the operator drained for its upgrade.
+pub const DRAINING: &str = "kalahari.softwarity.io/draining";
+
+/// Names (or forgets) the node drained for its upgrade.
+async fn set_draining(o: &KalahariCluster, ctx: &Ctx, node: Option<&str>) -> Result<(), Error> {
+    let api: Api<KalahariCluster> = Api::namespaced(ctx.client.clone(), &ns(o));
+    api.patch(
+        &o.name_any(),
+        &PatchParams::default(),
+        &Patch::Merge(json!({ "metadata": { "annotations": { DRAINING: node } } })),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The pod ordinal of a node's name (`<name>-<ordinal>`), as a node id
+/// from 1.
+fn ordinal_of(node: &str) -> Option<i32> {
+    node.rsplit('-').next()?.parse::<i32>().ok().map(|o| o + 1)
+}
+
+/// A member of `GET /api/v1/cluster`: whether it is drained, and how many
+/// partitions it leads.
+pub fn member_state(cluster: &Value, node: &str) -> Option<(bool, usize)> {
+    let m = cluster
+        .get("members")?
+        .as_array()?
+        .iter()
+        .find(|m| m.get("name").and_then(Value::as_str) == Some(node))?;
+    Some((
+        m.get("drained").and_then(Value::as_bool).unwrap_or(false),
+        m.get("leads").and_then(Value::as_array).map_or(0, Vec::len),
+    ))
 }
 
 /// The names of the cluster's nodes.
@@ -926,6 +1025,21 @@ mod tests {
         );
         c.metadata.namespace = Some("msg".into());
         c
+    }
+
+    #[test]
+    fn a_node_s_drain_state_and_ordinal_are_read() {
+        let v = json!({ "members": [
+            { "name": "kb-0", "drained": false, "leads": [0, 3] },
+            { "name": "kb-1", "drained": true, "leads": [1] },
+            { "name": "kb-2", "drained": true, "leads": [] },
+        ]});
+        assert_eq!(member_state(&v, "kb-0"), Some((false, 2)));
+        assert_eq!(member_state(&v, "kb-1"), Some((true, 1)));
+        assert_eq!(member_state(&v, "kb-2"), Some((true, 0)));
+        assert_eq!(member_state(&v, "kb-9"), None);
+        assert_eq!(ordinal_of("my-cluster-2"), Some(3));
+        assert_eq!(ordinal_of("x"), None);
     }
 
     #[test]

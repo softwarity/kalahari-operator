@@ -32,7 +32,7 @@ rules:
   # KalahariCluster: the brokers it deploys.
   - apiGroups: [kalahari.softwarity.io]
     resources: [kalahariclusters]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
   - apiGroups: [kalahari.softwarity.io]
     resources: [kalahariclusters/status]
     verbs: [get, patch, update]

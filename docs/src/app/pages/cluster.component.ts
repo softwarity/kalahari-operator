@@ -88,7 +88,8 @@ import type { Row } from './table';
       <code>kubectl scale kalaharicluster</code> (or <code>replicas</code>) adds nodes, which join one
       at a time once ready; removing nodes takes them out of the cluster before their pods go. A new
       <code>image</code> restarts one pod at a time, the next only once every node is back, every
-      partition led and caught up. <code>status.phase</code> says which: <code>Creating</code>,
+      partition led and caught up. Each node is drained first: the others lead its partitions
+      while it restarts, and it takes them back once ready with the new image. <code>status.phase</code> says which: <code>Creating</code>,
       <code>Scaling</code>, <code>Upgrading</code>, <code>Running</code>, <code>Degraded</code>,
       <code>Paused</code>.
     </p>

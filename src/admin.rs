@@ -218,6 +218,19 @@ impl Admin {
         .await
     }
 
+    /// Drains a node (it hands its partitions over and takes none back), or
+    /// undrains it.
+    #[cfg(feature = "cluster")]
+    pub async fn drain(&self, name: &str, on: bool) -> Result<Value, AdminError> {
+        let what = if on { "drain" } else { "undrain" };
+        self.call(
+            Method::POST,
+            &format!("/api/v1/cluster/nodes/{}/{what}", segment(name)),
+            None,
+        )
+        .await
+    }
+
     /// A node leaves the cluster, by name.
     #[cfg(feature = "cluster")]
     pub async fn remove_node(&self, name: &str) -> Result<(), AdminError> {
