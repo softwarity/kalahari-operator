@@ -218,11 +218,15 @@ impl Admin {
         .await
     }
 
-    /// A node leaves the cluster.
+    /// A node leaves the cluster, by name.
     #[cfg(feature = "cluster")]
-    pub async fn remove_node(&self, id: u64) -> Result<(), AdminError> {
+    pub async fn remove_node(&self, name: &str) -> Result<(), AdminError> {
         match self
-            .call(Method::DELETE, &format!("/api/v1/cluster/nodes/{id}"), None)
+            .call(
+                Method::DELETE,
+                &format!("/api/v1/cluster/nodes/{}", segment(name)),
+                None,
+            )
             .await
         {
             Ok(_) | Err(AdminError::NotFound(_)) => Ok(()),

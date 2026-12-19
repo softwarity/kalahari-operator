@@ -131,6 +131,11 @@ fn node_host(name: &str, namespace: &str, id: i32) -> String {
     format!("{name}-{}.{}.{namespace}.svc", id - 1, nodes_service(name))
 }
 
+/// A node's name in the cluster: its pod's (`id` from 1).
+pub fn node_name(name: &str, id: i32) -> String {
+    format!("{name}-{}", id - 1)
+}
+
 /// The names the certificate covers: the Service, every node.
 pub fn dns_names(name: &str, namespace: &str) -> Vec<String> {
     let nodes = nodes_service(name);
@@ -201,15 +206,22 @@ all = ["admin"]
             .partitions
             .map(|p| format!("partitions = {p}\n"))
             .unwrap_or_default();
+        // The nodes by their pods' names, each at its cluster listener; each
+        // announces its client ports to the others.
+        let members: Vec<String> = (1..=nodes)
+            .map(|n| {
+                format!(
+                    "\"{}\" = \"{}:{RAFT_PORT}\"",
+                    node_name(&name, n),
+                    node_host(&name, &namespace, n)
+                )
+            })
+            .collect();
         t.push_str(&format!(
-            "\n[cluster]\nnode_id = {id}\nbind = \"0.0.0.0:{RAFT_PORT}\"\n{partitions}\n[cluster.tls]\ncert = \"{TLS}/tls.crt\"\nkey = \"{TLS}/tls.key\"\nca = \"{TLS}/ca.crt\"\n"
+            "\n# Between the nodes: mutual TLS, the cluster's CA.\n[[listeners]]\nname = \"cluster\"\nprotocol = \"cluster\"\nbind = \"0.0.0.0:{RAFT_PORT}\"\ntls = {{ cert = \"{TLS}/tls.crt\", key = \"{TLS}/tls.key\", ca = \"{TLS}/ca.crt\", client_auth = \"required\" }}\n\n[cluster]\nnode = \"{}\"\n{partitions}members = {{ {} }}\n",
+            node_name(&name, id),
+            members.join(", ")
         ));
-        for n in 1..=nodes {
-            let h = node_host(&name, &namespace, n);
-            t.push_str(&format!(
-                "\n[cluster.nodes.{n}]\nraft = \"{h}:{RAFT_PORT}\"\namqp = \"{h}:{AMQPS_PORT}\"\nmqtt = \"{h}:{MQTTS_PORT}\"\n"
-            ));
-        }
     }
     if let Some(extra) = &o.spec.config {
         t.push_str("\n# From the KalahariCluster's spec.config.\n");
@@ -372,7 +384,7 @@ async fn ensure_services(o: &KalahariCluster, ctx: &Ctx) -> Result<(), Error> {
     }
     let mut service_ports = ports.clone();
     service_ports.push(port("admin", ADMIN_PORT));
-    let mut node_ports = vec![port("raft", RAFT_PORT), port("admin", ADMIN_PORT)];
+    let mut node_ports = vec![port("cluster", RAFT_PORT), port("admin", ADMIN_PORT)];
     node_ports.extend(ports);
     apply_json(
         &api,
@@ -427,7 +439,7 @@ fn container_ports(plain: bool) -> Vec<Value> {
     if plain {
         ports.extend([("amqp", AMQP_PORT), ("mqtt", MQTT_PORT)]);
     }
-    ports.extend([("admin", ADMIN_PORT), ("raft", RAFT_PORT)]);
+    ports.extend([("admin", ADMIN_PORT), ("cluster", RAFT_PORT)]);
     ports
         .into_iter()
         .map(|(name, p)| json!({ "name": name, "containerPort": p }))
@@ -701,9 +713,10 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
         let admin = service_admin().await?;
         let members = members_of(&admin).await?;
         for id in (desired + 1..=running).rev() {
-            if members.contains(&(id as u64)) {
-                admin.remove_node(id as u64).await?;
-                tracing::info!(cluster = %name, node = id, "node removed from the cluster");
+            let node = node_name(&name, id);
+            if members.contains(&node) {
+                admin.remove_node(&node).await?;
+                tracing::info!(cluster = %name, %node, "node removed from the cluster");
             }
         }
         ensure_config(o, ctx, desired).await?;
@@ -735,20 +748,21 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
         let admin = service_admin().await?;
         let members = members_of(&admin).await?;
         for id in 1..=nodes {
-            if !members.contains(&(id as u64)) {
+            let node = node_name(&name, id);
+            if !members.contains(&node) {
                 let h = node_host(&name, &namespace, id);
-                tracing::info!(cluster = %name, node = id, "node joining the cluster");
+                tracing::info!(cluster = %name, %node, "node joining the cluster");
+                // By name, at its cluster listener: the node got its number
+                // from the cluster when it started.
                 admin
                     .add_node(&json!({
-                        "id": id,
-                        "raft": format!("{h}:{RAFT_PORT}"),
-                        "amqp": format!("{h}:{AMQPS_PORT}"),
-                        "mqtt": format!("{h}:{MQTTS_PORT}"),
+                        "name": node,
+                        "address": format!("{h}:{RAFT_PORT}"),
                     }))
                     .await?;
                 return Ok(Progress {
                     phase: "Scaling",
-                    outcome: Outcome::Failed("Scaling", format!("node {id} joined")),
+                    outcome: Outcome::Failed("Scaling", format!("{node} joined")),
                     members: members.len() as i32 + 1,
                 });
             }
@@ -802,13 +816,14 @@ async fn deploy(o: &KalahariCluster, ctx: &Ctx) -> Result<Progress, Error> {
     })
 }
 
-async fn members_of(admin: &Admin) -> Result<Vec<u64>, Error> {
+/// The names of the cluster's nodes.
+async fn members_of(admin: &Admin) -> Result<Vec<String>, Error> {
     let v = admin.cluster().await?;
     Ok(v.get("nodes")
         .and_then(|n| n.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|n| n.as_u64())
+        .filter_map(|n| n.as_str().map(str::to_owned))
         .collect())
 }
 
@@ -917,12 +932,23 @@ mod tests {
     fn each_node_gets_its_config_and_the_others_addresses() {
         let t = node_config(&cluster(3), 2, 3);
         let v: toml::Value = toml::from_str(&t).expect("valid TOML");
-        assert_eq!(v["cluster"]["node_id"].as_integer(), Some(2));
+        // The nodes by their pods' names, at their cluster listeners.
+        assert_eq!(v["cluster"]["node"].as_str(), Some("kb-1"));
         assert_eq!(v["cluster"]["partitions"].as_integer(), Some(6));
+        let members = v["cluster"]["members"].as_table().unwrap();
+        assert_eq!(members.keys().collect::<Vec<_>>(), ["kb-0", "kb-1", "kb-2"]);
+        assert_eq!(members["kb-2"].as_str(), Some("kb-2.kb-nodes.msg.svc:7000"));
+        let cl = &v["listeners"].as_array().unwrap()[2];
         assert_eq!(
-            v["cluster"]["nodes"]["3"]["raft"].as_str(),
-            Some("kb-2.kb-nodes.msg.svc:7000")
+            (
+                cl["name"].as_str(),
+                cl["protocol"].as_str(),
+                cl["bind"].as_str()
+            ),
+            (Some("cluster"), Some("cluster"), Some("0.0.0.0:7000"))
         );
+        assert_eq!(cl["tls"]["client_auth"].as_str(), Some("required"));
+        assert_eq!(cl["tls"]["ca"].as_str(), Some("/etc/kalahari-tls/ca.crt"));
         assert!(v["admin"]["tls"].is_table());
         assert_eq!(
             v["address_settings"][0]["max_delivery_attempts"].as_integer(),
@@ -951,16 +977,11 @@ mod tests {
         let v: toml::Value = toml::from_str(&node_config(&cluster(3), 1, 3)).unwrap();
         assert_eq!(
             listeners(&v),
-            [("amqps".into(), true), ("mqtts".into(), true)]
-        );
-        // Redirects between nodes go to the TLS listeners.
-        assert_eq!(
-            v["cluster"]["nodes"]["2"]["amqp"].as_str(),
-            Some("kb-1.kb-nodes.msg.svc:5671")
-        );
-        assert_eq!(
-            v["cluster"]["nodes"]["2"]["mqtt"].as_str(),
-            Some("kb-1.kb-nodes.msg.svc:8883")
+            [
+                ("amqps".into(), true),
+                ("mqtts".into(), true),
+                ("cluster".into(), true)
+            ]
         );
         let names = |p: &[Value]| -> Vec<String> {
             p.iter()
@@ -969,7 +990,7 @@ mod tests {
         };
         assert_eq!(
             names(&container_ports(false)),
-            ["amqps", "mqtts", "admin", "raft"]
+            ["amqps", "mqtts", "admin", "cluster"]
         );
 
         let mut c = cluster(3);
@@ -988,7 +1009,7 @@ mod tests {
         );
         assert_eq!(
             names(&container_ports(true)),
-            ["amqps", "mqtts", "amqp", "mqtt", "admin", "raft"]
+            ["amqps", "mqtts", "amqp", "mqtt", "admin", "cluster"]
         );
     }
 

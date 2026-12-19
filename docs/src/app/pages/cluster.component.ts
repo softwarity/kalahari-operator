@@ -186,7 +186,7 @@ spec:
     ['StatefulSet <name>', 'One pod per node, a volume each (or an emptyDir: storage.ephemeral).'],
     ['Service <name>', 'Clients and the admin API.'],
     ['Service <name>-nodes', 'Headless: between the nodes.'],
-    ['ConfigMap <name>-config', 'Each node\u2019s kalahari.toml.'],
+    ['ConfigMap <name>-config', 'Each node\u2019s kalahari.toml: the node named after its pod (<name>-0, <name>-1\u2026), every member at its cluster listener.'],
     ['Secret <name>-admin', 'The operator\u2019s admin credentials.'],
     ['Secret <name>-tls', 'The certificate (tls.crt, tls.key) and its CA (ca.crt).'],
     ['KalahariBroker <name>', 'What brokerRef names.'],
@@ -211,7 +211,7 @@ spec:
     ['amqps', '5671', 'AMQP over TLS.'],
     ['mqtts', '8883', 'MQTT over TLS.'],
     ['admin', '8161', 'The admin API and the console, over TLS.'],
-    ['raft', '7000', 'Between the nodes, mutual TLS.'],
+    ['cluster', '7000', 'Between the nodes (the listener of protocol cluster), mutual TLS.'],
     ['amqp, mqtt', '5672, 1883', 'Only with plainListeners: true.'],
   ];
 

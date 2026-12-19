@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `KalahariCluster`: each node's configuration follows the broker's named
+  cluster: `[cluster] node` is the pod's name (`<name>-0`, `<name>-1`…),
+  `members` every node's cluster listener on the headless Service, and the
+  port between the nodes is a listener of protocol `cluster` (mutual TLS,
+  `client_auth = "required"`). Nodes join and leave by name
+  (`POST /api/v1/cluster/nodes` with `name` and `address`,
+  `DELETE /api/v1/cluster/nodes/<name>`); their client addresses are those
+  they announce. The pods' and Services' port `raft` is named `cluster`.
+  Needs a broker that names its cluster nodes.
 - `kalahari-chart`, the broker's Helm chart
   (`oci://registry-1.docker.io/softwarity/kalahari-chart`, and its package
   attached to each GitHub release): one Kalahari broker, `configToml` (raw
