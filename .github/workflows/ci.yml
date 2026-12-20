@@ -3,7 +3,7 @@ name: CI
 # Every push and pull request: the Rust checks and tests (with and without
 # KalahariCluster), the CRDs in sync with the code, the chart, the image
 # for both architectures (built, never pushed here: release.yml publishes),
-# and the end-to-end test on k3d.
+# and the end-to-end tests on k3d (e2e.yml).
 on:
   push:
     branches: [main]
@@ -81,44 +81,10 @@ jobs:
           cache-to: type=gha,mode=max,scope=op-${{ matrix.platform }}
 
   e2e:
-    name: End to end (k3d)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      # The broker image the test runs (the operator needs Kalahari's
-      # declared objects in its admin API). Repository variable
-      # KALAHARI_IMAGE to test another one.
-      KALAHARI_IMAGE: ${{ vars.KALAHARI_IMAGE || 'docker.io/softwarity/kalahari:latest' }}
-      OPERATOR_IMAGE: kalahari-operator:e2e
-    steps:
-      - uses: actions/checkout@v7
-      - name: The broker image
-        id: broker
-        run: |
-          if docker pull "$KALAHARI_IMAGE"; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=End-to-end test not run::$KALAHARI_IMAGE cannot be pulled (set the KALAHARI_IMAGE repository variable to a published Kalahari image)."
-          fi
-      - uses: docker/setup-buildx-action@v4
-        if: steps.broker.outputs.available == 'true'
-      - name: The operator's image
-        if: steps.broker.outputs.available == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          load: true
-          tags: ${{ env.OPERATOR_IMAGE }}
-          cache-from: type=gha,scope=op-linux/amd64
-      - uses: azure/setup-helm@v5.1.0
-        if: steps.broker.outputs.available == 'true'
-      - name: A k3d cluster, the images in it
-        if: steps.broker.outputs.available == 'true'
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/k3d-io/k3d/v5.9.0/install.sh | TAG=v5.9.0 bash
-          k3d cluster create e2e --no-lb --wait --k3s-arg "--disable=traefik@server:0"
-          for i in "$OPERATOR_IMAGE" "$KALAHARI_IMAGE"; do k3d image import -c e2e "$i"; done
-      - name: Install, declare, send and receive, conflicts (the broker file), policy, allowed namespaces, broker restart, delete
-        if: steps.broker.outputs.available == 'true'
-        run: e2e/run.sh
+    name: End to end
+    # The broker image the test runs (the operator needs Kalahari's declared
+    # objects in its admin API). Repository variable KALAHARI_IMAGE to test
+    # another one.
+    uses: ./.github/workflows/e2e.yml
+    with:
+      kalahari_image: ${{ vars.KALAHARI_IMAGE || 'docker.io/softwarity/kalahari:latest' }}

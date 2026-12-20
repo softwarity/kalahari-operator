@@ -12,8 +12,8 @@
 
 image:
   repository: docker.io/softwarity/kalahari
-  # Pin a version in production.
-  tag: latest
+  # The chart's appVersion when empty: the Kalahari version released with it.
+  tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

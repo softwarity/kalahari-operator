@@ -18,6 +18,11 @@ import type { Row } from './table';
       linux/amd64 and linux/arm64, non-root, read-only root file system) and its RBAC.
     </p>
 
+    <p>
+      The operator is released with Kalahari, under the same version: operator X.Y.Z is tested against
+      Kalahari X.Y.Z and deploys it by default. The broker's chart follows the same numbering.
+    </p>
+
     <table>
       <thead><tr><th>Value</th><th>Default</th><th></th></tr></thead>
       <tbody>

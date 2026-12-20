@@ -107,7 +107,7 @@ kubectl -n messaging get kalaharibroker kalahari
 kubectl -n messaging get secret kalahari-admin -o jsonpath='{.data.password}' | base64 -d`;
 
   protected readonly values: Row[] = [
-    ['image', 'docker.io/softwarity/kalahari:latest', 'Pin a version in production.'],
+    ['image', 'docker.io/softwarity/kalahari:<chart version>', 'The Kalahari version released with the chart.'],
     ['configToml', 'a platform configuration', 'kalahari.toml as TOML, through tpl.'],
     ['existingConfigMap', '', 'A ConfigMap of your own (kalahari.toml or broker.xml).'],
     ['brokerXml', '', 'An Artemis broker.xml, mounted as broker.xml instead.'],

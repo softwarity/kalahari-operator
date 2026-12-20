@@ -1,20 +1,26 @@
 name: Release
 
-# Publishes a release, and only that: the operator's image
-# (docker.io/softwarity/kalahari-operator, linux/amd64 and linux/arm64,
-# signed), its Helm chart and the broker's (kalahari-chart), each an OCI
-# artifact in a repository of its own (docker.io/softwarity/
-# kalahari-operator-chart, docker.io/softwarity/kalahari-chart: chart and
-# image tags would collide in one), both packages attached to the GitHub
-# release vX.Y.Z. Started by a tag vX.Y.Z, or by hand; every run waits for
-# an approval on the `release` environment.
+# The operator is released with the broker, under the broker's version: its
+# default broker image is docker.io/softwarity/kalahari:<its own version>,
+# so the two always go together. Kalahari's release job sends the event
+# `kalahari-released` with the version it just published, once its own
+# release was approved; this workflow then runs the end-to-end tests
+# against that very image, cuts the same version here (Cargo.toml, both
+# charts, the changelog, commit X.Y.Z, tag vX.Y.Z), and publishes from that
+# tag: the operator's image (docker.io/softwarity/kalahari-operator,
+# linux/amd64 and linux/arm64, signed), its Helm chart and the broker's
+# (kalahari-chart), each an OCI artifact in a repository of its own
+# (docker.io/softwarity/kalahari-operator-chart, docker.io/softwarity/
+# kalahari-chart: chart and image tags would collide in one), both packages
+# attached to the GitHub release vX.Y.Z. By hand (workflow_dispatch) only to
+# run a failed one again, with a version Kalahari has published.
 on:
-  push:
-    tags: ["v*"]
+  repository_dispatch:
+    types: [kalahari-released]
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish (X.Y.Z), as in Cargo.toml
+        description: Kalahari version published on Docker Hub (X.Y.Z)
         required: true
 
 permissions:
@@ -36,19 +42,73 @@ jobs:
       value: ${{ steps.v.outputs.value }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - id: v
         env:
-          INPUT: ${{ inputs.version }}
+          V: ${{ github.event.client_payload.version || inputs.version }}
         run: |
-          v="${INPUT:-${GITHUB_REF_NAME#v}}"
-          cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "$v" = "$cargo" ] || { echo "::error::version $v, Cargo.toml says $cargo"; exit 1; }
-          echo "value=$v" >> "$GITHUB_OUTPUT"
+          set -e
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version '$V' is not X.Y.Z"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            echo "::error::v$V is already released here"; exit 1
+          fi
+          docker buildx imagetools inspect "docker.io/softwarity/kalahari:$V" >/dev/null \
+            || { echo "::error::docker.io/softwarity/kalahari:$V is not published"; exit 1; }
+          echo "value=$V" >> "$GITHUB_OUTPUT"
+
+  e2e:
+    name: End to end against the broker released
+    needs: version
+    uses: ./.github/workflows/e2e.yml
+    with:
+      kalahari_image: docker.io/softwarity/kalahari:${{ needs.version.outputs.value }}
+      required: true
+
+  cut:
+    name: The version here
+    needs: [version, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: main is still the tested commit
+        env:
+          SHA: ${{ github.sha }}
+          V: ${{ needs.version.outputs.value }}
+        run: |
+          head=$(git rev-parse HEAD)
+          [ "$head" = "$SHA" ] || { echo "::error::main moved from ${SHA::7} to ${head::7} during the tests: run this workflow again (Actions > Release > Run workflow, version $V)"; exit 1; }
+      - name: Cargo.toml, Cargo.lock, both charts, the changelog
+        env:
+          V: ${{ needs.version.outputs.value }}
+        run: |
+          set -e
+          sed -i "0,/^version = \".*\"/s//version = \"$V\"/" Cargo.toml
+          awk -v v="$V" '/^name = "kalahari-operator"$/ {print; getline; print "version = \"" v "\""; next} {print}' Cargo.lock > Cargo.lock.new
+          mv Cargo.lock.new Cargo.lock
+          for c in charts/kalahari-operator-chart charts/kalahari-chart; do
+            sed -i -e "s/^version: .*/version: $V/" -e "s/^appVersion: .*/appVersion: \"$V\"/" "$c/Chart.yaml"
+          done
+          sed -i "0,/^## Unreleased$/s//## Unreleased\n\n## $V/" CHANGELOG.md
+          cargo metadata --locked --format-version 1 --no-deps >/dev/null
+          git diff --stat
+      - name: Commit X.Y.Z, tag vX.Y.Z
+        env:
+          V: ${{ needs.version.outputs.value }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "$V"
+          git tag "v$V"
+          git push origin main "v$V"
 
   build:
     name: Image ${{ matrix.platform }}
-    needs: version
-    environment: release
+    needs: [version, cut]
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 40
     strategy:
@@ -57,6 +117,8 @@ jobs:
         platform: [linux/amd64, linux/arm64]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.version.outputs.value }}
       - run: echo "PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -90,7 +152,6 @@ jobs:
   image:
     name: Image (manifest list, signed)
     needs: [version, build]
-    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -124,12 +185,13 @@ jobs:
   chart:
     name: Helm charts (OCI, GitHub release)
     needs: [version, image]
-    environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.version.outputs.value }}
       - uses: azure/setup-helm@v5.1.0
       - name: Package and push
         env:
@@ -140,9 +202,9 @@ jobs:
           echo "$TOKEN" | helm registry login registry-1.docker.io -u "$USERNAME" --password-stdin
           helm package charts/kalahari-operator-chart --version "$V" --app-version "$V" -d dist
           helm push "dist/kalahari-operator-chart-$V.tgz" "$CHART_REGISTRY"
-          # The broker's chart: its version is the release's; its image tag
-          # stays the one values.yaml names.
-          helm package charts/kalahari-chart --version "$V" -d dist
+          # The broker's chart: its version is the release's, and so is the
+          # broker image it runs unless values.yaml names a tag.
+          helm package charts/kalahari-chart --version "$V" --app-version "$V" -d dist
           helm push "dist/kalahari-chart-$V.tgz" "$CHART_REGISTRY"
       - name: Both packages on the GitHub release
         env:
@@ -150,5 +212,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "v$V" >/dev/null 2>&1 \
-            || gh release create "v$V" --target "$GITHUB_SHA" --title "v$V" --notes "See CHANGELOG.md."
+            || gh release create "v$V" --verify-tag --title "v$V" --notes "Released with Kalahari $V. See CHANGELOG.md."
           gh release upload "v$V" "dist/kalahari-operator-chart-$V.tgz" "dist/kalahari-chart-$V.tgz" --clobber

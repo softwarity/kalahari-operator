@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Released with Kalahari, under its version: Kalahari's release starts the
+  operator's, which runs the end-to-end tests (now `KalahariCluster` too)
+  against that broker image, then publishes the operator and both charts
+  as the same X.Y.Z. The broker's chart runs the Kalahari version it was
+  released with unless `image.tag` names another.
 - `KalahariCluster`: each node's configuration follows the broker's named
   cluster: `[cluster] node` is the pod's name (`<name>-0`, `<name>-1`…),
   `members` every node's cluster listener on the headless Service, and the
